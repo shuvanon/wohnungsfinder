@@ -83,5 +83,63 @@ class TestRunCycleOutcome(unittest.TestCase):
         self.assertTrue(outcome.ok)
 
 
+
+class TestHeartbeat(unittest.TestCase):
+
+    def setUp(self):
+        import tempfile
+        self._tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self._tmp.name) / "heartbeat.json"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_writes_state_with_timestamp(self):
+        import json
+        main.write_heartbeat(str(self.path), {"consecutive_failures": 2})
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(data["consecutive_failures"], 2)
+        self.assertIn("updated_at", data)
+        self.assertFalse(self.path.with_suffix(".tmp").exists())
+
+    def test_unwritable_location_does_not_raise(self):
+        main.write_heartbeat(str(Path(self._tmp.name) / "missing-dir" / "heartbeat.json"), {})
+
+
+class TestHealthcheck(unittest.TestCase):
+
+    def setUp(self):
+        import json, os, tempfile
+        self._tmp = tempfile.TemporaryDirectory()
+        d = Path(self._tmp.name)
+        cfg = json.loads((Path(__file__).parent.parent / "config" / "settings.json.example").read_text(encoding="utf-8"))
+        (d / "settings.json").write_text(json.dumps(cfg), encoding="utf-8")
+        self.heartbeat = d / "heartbeat.json"
+        self._env = patch.dict(os.environ, {"WOHNUNGSFINDER_CONFIG": str(d / "settings.json"),
+                                            "WOHNUNGSFINDER_DATA_DIR": str(d)})
+        self._env.start()
+        sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
+        import healthcheck
+        self.hc = healthcheck
+
+    def tearDown(self):
+        self._env.stop()
+        self._tmp.cleanup()
+
+    def test_missing_heartbeat_is_unhealthy(self):
+        self.assertEqual(self.hc.main(), 1)
+
+    def test_fresh_heartbeat_is_healthy(self):
+        main.write_heartbeat(str(self.heartbeat), {"consecutive_failures": 0})
+        self.assertEqual(self.hc.main(), 0)
+
+    def test_stale_heartbeat_is_unhealthy(self):
+        import os, time
+        main.write_heartbeat(str(self.heartbeat), {})
+        old = time.time() - 3600
+        os.utime(self.heartbeat, (old, old))
+        self.assertEqual(self.hc.main(), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -117,6 +117,14 @@ class TestFileErrors(_Base):
         text = '{\n  "scraper": {\n    "interval_minutes": 12\n    "jitter_minutes": 3\n  }\n}'
         self.assertConfigError(text, "line 4", "missing comma")
 
+    def test_directory_instead_of_file(self):
+        """What Docker leaves behind when the bind-mounted file was missing."""
+        folder = self.dir / "settings.json"
+        folder.mkdir()
+        with self.assertRaises(ConfigError) as ctx:
+            load_config(folder)
+        self.assertIn("is a directory", str(ctx.exception))
+
     def test_top_level_must_be_object(self):
         self.assertConfigError("[1, 2]", "JSON object")
 

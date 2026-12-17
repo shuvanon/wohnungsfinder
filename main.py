@@ -5,7 +5,9 @@ Orchestrates the scrape → filter → score → notify loop.
 Run this directly:  python main.py
 """
 
+import json
 import logging
+import os
 import random
 import signal
 import sys
@@ -47,6 +49,25 @@ def setup_logging(log_path: str | None, level: str) -> None:
         format="%(asctime)s  %(levelname)-8s  %(name)s — %(message)s",
         handlers=handlers,
     )
+
+
+def write_heartbeat(path: str, state: dict) -> None:
+    """
+    Record that the loop is alive (scripts/healthcheck.py checks the file's
+    age). Written atomically so a reader never sees half a file. Never raises:
+    a full disk must not stop the scraper.
+    """
+    try:
+        target = Path(path)
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text(json.dumps({**state, "updated_at": _utc_iso()}), encoding="utf-8")
+        os.replace(tmp, target)
+    except OSError as e:
+        logging.getLogger(__name__).warning(f"Could not write heartbeat {path}: {e}")
+
+
+def _utc_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
 @dataclass
@@ -266,7 +287,7 @@ def main() -> None:
         )
         logger.info("Telegram notifier ready")
     except ValueError as e:
-        logger.warning(f"Telegram not configured: {e}. Notifications will print to stdout.")
+        logger.warning(f"Telegram not configured: {str(e).rstrip('.')}. Notifications will print to stdout.")
 
     base_interval = scraper_cfg["interval_minutes"] * 60
     jitter        = scraper_cfg.get("jitter_minutes", 3) * 60
@@ -281,20 +302,32 @@ def main() -> None:
 
     signal.signal(signal.SIGTERM, _handle_sigterm)
 
+    heartbeat_path = scraper_cfg["heartbeat_path"]
+    state = {"version": __version__, "started_at": _utc_iso(), "last_cycle_at": None,
+             "last_ok_at": None, "consecutive_failures": 0}
+    write_heartbeat(heartbeat_path, state)
+
     failures = 0
     while not shutdown:
         outcome = run_cycle(cfg, store, hfilter, scorer, extractor, notifier)
         failures = 0 if outcome.ok else failures + 1
+        state.update(last_cycle_at=_utc_iso(), consecutive_failures=failures)
+        if outcome.ok:
+            state["last_ok_at"] = state["last_cycle_at"]
+        write_heartbeat(heartbeat_path, state)
         if shutdown:
             break
         sleep_secs = next_sleep_seconds(base_interval, jitter, failures, outcome.retry_after)
         if failures > 1:
             logger.warning(f"{failures} failed cycles in a row — backing off")
         logger.info(f"Sleeping {sleep_secs // 60}m {sleep_secs % 60}s until next check")
-        # Interruptible sleep — wakes immediately on SIGTERM
-        for _ in range(sleep_secs):
+        # Interruptible sleep — wakes immediately on SIGTERM. The heartbeat is
+        # refreshed every minute so a long back-off never looks like a hang.
+        for second in range(sleep_secs):
             if shutdown:
                 break
+            if second and second % 60 == 0:
+                write_heartbeat(heartbeat_path, state)
             time.sleep(1)
 
     logger.info("Shutting down cleanly")

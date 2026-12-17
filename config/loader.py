@@ -18,8 +18,9 @@ Environment variables:
 Validation only *checks* the file: the dict returned is the file's own content
 (plus the overrides and derived keys below), so the rest of the code keeps
 reading it exactly as before. Derived keys added under "scraper":
-    store_path  absolute path of the SQLite database
-    log_path    absolute path of the log file, or None (stdout only)
+    store_path      absolute path of the SQLite database
+    heartbeat_path  heartbeat.json next to the database (liveness, see main.py)
+    log_path        absolute path of the log file, or None (stdout only)
 Messages worth logging (clamped values, env overrides, unknown rule fields)
 are collected in cfg["_notices"] because logging is not set up yet when the
 config is loaded.
@@ -239,7 +240,9 @@ def load_config(path: Path | str | None = None) -> dict:
     _enforce_politeness(scraper, notices)
     _warn_unknown_rule_fields(cfg, notices)
 
-    scraper["store_path"] = str(_resolve_store_path(scraper.get("store_file", "listings.db")))
+    store_path = _resolve_store_path(scraper.get("store_file", "listings.db"))
+    scraper["store_path"] = str(store_path)
+    scraper["heartbeat_path"] = str(store_path.with_name("heartbeat.json"))
     log_file = scraper.get("log_file")
     scraper["log_path"] = str(_resolve(log_file, BASE_DIR)) if log_file else None
 
@@ -255,6 +258,13 @@ def _read_json(path: Path) -> dict:
             f"Config file not found: {path}\n"
             f"Copy config/settings.json.example to config/settings.json and fill in your values"
             f" (or point {CONFIG_ENV} at your file)."
+        )
+    if path.is_dir():
+        # Docker creates an empty directory when a bind-mounted file is missing.
+        raise ConfigError(
+            f"{path} is a directory, not a file. This happens when Docker mounts a "
+            f"settings.json that did not exist yet. Delete that directory, copy "
+            f"config/settings.json.example to config/settings.json, and start again."
         )
     try:
         with open(path, encoding="utf-8") as f:

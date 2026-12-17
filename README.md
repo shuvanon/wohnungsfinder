@@ -51,11 +51,15 @@ wohnungsfinder/
 ├── main.py                        # Entry point and scrape loop
 ├── version.py                     # Version + project URL (used in the User-Agent)
 ├── requirements.txt               # Runtime dependencies
-├── setup.sh                       # One-command Ubuntu server setup
+├── Dockerfile                     # Container image (non-root, healthcheck)
+├── docker-compose.yml             # Scraper + optional api / browse / llm profiles
+├── .env.example                   # Template for .env (Telegram token + chat IDs)
+├── setup.sh                       # One-command Ubuntu server setup (without Docker)
 ├── wohnungsfinder.service         # systemd unit for 24/7 operation
 ├── wohnungsfinder.target          # groups scraper + API under one handle
 ├── scripts/
-│   └── run-service.sh             # launcher used by the systemd units (venv + bind address)
+│   ├── run-service.sh             # launcher used by the systemd units (venv + bind address)
+│   └── healthcheck.py             # liveness check (heartbeat age), used by Docker
 ├── README.md
 ├── config/
 │   ├── loader.py                  # Config loading, env overrides, validation, path resolution
@@ -95,13 +99,62 @@ wohnungsfinder/
     ├── test_detail_fetcher.py     # 7 tests
     ├── test_llm.py                # 28 tests
     ├── test_api.py                # 10 tests
-    ├── test_config.py             # 40 tests
+    ├── test_config.py             # 41 tests
     ├── test_http.py               # 16 tests
-    ├── test_main.py               # 12 tests
+    ├── test_main.py               # 17 tests
     └── test_telegram.py           # 29 tests
 ```
 
-## Deployment (Ubuntu server)
+## Run with Docker (recommended)
+
+Works anywhere Docker runs: a Linux server, a Raspberry Pi (arm64), a NAS, or
+Docker Desktop on Windows/macOS.
+
+```bash
+git clone https://github.com/shuvanon/wohnungsfinder.git
+cd wohnungsfinder
+cp config/settings.json.example config/settings.json   # your filters — see Configuration reference
+cp .env.example .env                                   # TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_IDS
+docker compose up -d --build
+docker compose logs -f wohnungsfinder
+```
+
+To create the bot and find chat IDs, follow [step 2 below](#2-set-up-telegram).
+The first cycle saves the current listings silently; notifications start with
+the next new listing.
+
+| Task | Command |
+|---|---|
+| Status and health | `docker compose ps` (shows `healthy` once the loop is running) |
+| Follow logs | `docker compose logs -f wohnungsfinder` |
+| Apply a config change | `docker compose restart wohnungsfinder` |
+| Update | `git pull && docker compose up -d --build` (the database migrates itself) |
+| Back up the database | `docker compose cp wohnungsfinder:/data/listings.db ./listings-backup.db` |
+| Stop | `docker compose down` (data stays in the `wohnungsfinder-data` volume) |
+
+Optional extras are Compose *profiles*. Each is published on `127.0.0.1` only:
+
+```bash
+docker compose --profile api up -d      # read-only JSON API → http://127.0.0.1:8002/docs
+docker compose --profile browse up -d   # Datasette browser  → http://127.0.0.1:8001
+docker compose --profile llm up -d      # local Ollama for detail-page enrichment
+```
+
+For the `llm` profile, set `"base_url": "http://ollama:11434/v1"` and a model
+(e.g. `"gemma2:2b"`) in the `llm` section, pull it once with
+`docker compose exec ollama ollama pull gemma2:2b`, then restart the scraper.
+
+Notes:
+- The database lives in the named volume `wohnungsfinder-data`, not in
+  `./data`, so file ownership never gets in the way. The container runs as an
+  unprivileged user (uid and gid 10001).
+- If `config/settings.json` is invalid, the container stops with exit code 2 and
+  Docker keeps restarting it; `docker compose logs wohnungsfinder` lists every
+  problem. It never contacts the site with a broken config.
+- If you forget to create `config/settings.json`, `docker compose up` fails
+  with "bind source path does not exist" rather than starting with no config.
+
+## Deployment without Docker (Ubuntu server)
 
 ### 1. Copy the project to your server
 
@@ -167,7 +220,7 @@ chmod +x setup.sh
 sudo ./setup.sh
 ```
 
-The script checks the Python version, creates a virtual environment in `./venv` and installs the dependencies into it (Ubuntu 24.04+ refuses system-wide `pip install`), validates your config, runs all 268 tests, and offers to install the systemd service. `sudo` is only needed for that last step; everything else runs as your own user, so `venv/`, `data/` and `logs/` stay owned by you. If venv creation fails, install it with `sudo apt install python3-venv` and re-run. When asked `Install as a systemd service? [y/N]` → type `y`.
+The script checks the Python version, creates a virtual environment in `./venv` and installs the dependencies into it (Ubuntu 24.04+ refuses system-wide `pip install`), validates your config, runs all 274 tests, and offers to install the systemd service. `sudo` is only needed for that last step; everything else runs as your own user, so `venv/`, `data/` and `logs/` stay owned by you. If venv creation fails, install it with `sudo apt install python3-venv` and re-run. When asked `Install as a systemd service? [y/N]` → type `y`.
 
 ### 5. Verify
 
@@ -525,7 +578,7 @@ python3 -m unittest discover -s tests -v   # no extra dependency
 
 Safe to run anytime, including on the deployment server — every test mocks HTTP and uses in-memory SQLite, so it never touches `settings.json`, the live database, or sends Telegram messages.
 
-268 tests covering parser, hard filter, priority scorer, store, detail fetcher, LLM extraction, API, formatter, Telegram notifier, config loader, HTTP rate-limit handling, and the main loop's pacing.
+274 tests covering parser, hard filter, priority scorer, store, detail fetcher, LLM extraction, API, formatter, Telegram notifier, config loader, HTTP rate-limit handling, and the main loop's pacing and heartbeat.
 
 ## Updating the code
 

@@ -1,0 +1,36 @@
+# Only what the app needs at runtime goes into the image.
+
+# Secrets and local state — never bake these into an image
+config/settings.json
+.env
+data/
+logs/
+
+# Version control, editors, Python caches, virtualenvs
+.git/
+.gitignore
+.gitattributes
+.claude/
+.vscode/
+.idea/
+**/__pycache__/
+**/*.py[cod]
+.pytest_cache/
+.mypy_cache/
+venv/
+.venv/
+env/
+
+# Not used inside the container
+tests/
+adr/
+docs/
+setup.sh
+run-tests.sh
+*.service
+*.target
+Dockerfile
+docker-compose*.yml
+.dockerignore
+*.md
+!README.md

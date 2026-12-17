@@ -1,0 +1,94 @@
+# Wohnungsfinder — Docker Compose setup
+#
+#   cp config/settings.json.example config/settings.json   # then edit it
+#   cp .env.example .env                                   # bot token + chat IDs
+#   docker compose up -d --build                           # scraper only
+#
+# Optional extras (profiles), each reachable from this machine only:
+#   docker compose --profile api up -d       # read-only JSON API  → http://127.0.0.1:8002/docs
+#   docker compose --profile browse up -d    # Datasette browser  → http://127.0.0.1:8001
+#   docker compose --profile llm up -d       # local Ollama for detail-page enrichment
+#
+# Logs:    docker compose logs -f wohnungsfinder
+# Health:  docker compose ps            (STATUS shows healthy / unhealthy)
+# Update:  git pull && docker compose up -d --build
+
+x-app: &app
+  build: .
+  image: wohnungsfinder:local
+  restart: unless-stopped
+  environment:
+    # Empty values are ignored, so settings.json can hold these instead.
+    TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+    TELEGRAM_CHAT_IDS: ${TELEGRAM_CHAT_IDS:-}
+    LLM_API_KEY: ${LLM_API_KEY:-}
+  volumes:
+    - type: bind
+      source: ./config/settings.json
+      target: /config/settings.json
+      read_only: true
+      bind:
+        # Fail with "path does not exist" instead of silently creating an
+        # empty directory when you forgot to create settings.json.
+        create_host_path: false
+    - wohnungsfinder-data:/data
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"      # keep logs from filling an SD card
+      max-file: "3"
+
+services:
+  wohnungsfinder:
+    <<: *app
+    # On stop, the loop finishes or abandons the current cycle safely; give it
+    # a moment before Docker force-kills it.
+    stop_grace_period: 1m
+
+  api:
+    <<: *app
+    profiles: ["api"]
+    entrypoint: ["python", "-m", "uvicorn", "api.server:app", "--host", "0.0.0.0", "--port", "8002"]
+    ports:
+      # No authentication — published on 127.0.0.1 only. Change deliberately.
+      - "127.0.0.1:${WF_API_PORT:-8002}:8002"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health', timeout=5)"]
+      interval: 1m
+      timeout: 10s
+      retries: 3
+
+  datasette:
+    image: datasetteproject/datasette:0.65.1
+    profiles: ["browse"]
+    restart: unless-stopped
+    command:
+      - datasette
+      - serve
+      - /data/listings.db
+      - --host=0.0.0.0
+      - --port=8001
+      - --metadata=/app/metadata.json
+      - --setting=truncate_cells_html=140
+      - --setting=sql_time_limit_ms=8000
+      - --setting=allow_download=off
+    volumes:
+      - wohnungsfinder-data:/data
+      - ./analysis/metadata.json:/app/metadata.json:ro
+    ports:
+      - "127.0.0.1:${WF_DATASETTE_PORT:-8001}:8001"
+
+  ollama:
+    # Then set in settings.json:  "llm": {"enabled": true,
+    #   "base_url": "http://ollama:11434/v1", "model": "gemma2:2b", ...}
+    # and pull the model once:    docker compose exec ollama ollama pull gemma2:2b
+    image: ollama/ollama:latest
+    profiles: ["llm"]
+    restart: unless-stopped
+    volumes:
+      - ollama-models:/root/.ollama
+    # Not published: only the scraper (same compose network) talks to it.
+
+volumes:
+  wohnungsfinder-data:
+  ollama-models:

@@ -245,12 +245,12 @@ Ordered so each phase is shippable on its own.
        honest versioned User-Agent (one shared constant for both fetchers).
 10. [x] Stdout-only logging unless `log_file` is set.
 
-**Phase 3: container**
-11. [ ] Multi-stage `Dockerfile` (python:3.12-slim, non-root user, `/config` +
+**Phase 3: container** — done 2026-12-17. Notes: the data volume is a named volume (avoids uid/ownership problems with bind mounts); the config bind mount uses `create_host_path: false` and the loader rejects a directory where the file should be; Datasette uses the official image pinned to 0.65.1 (the `metadata.json` format predates 1.0); the heartbeat half of item 15 was pulled forward because the healthcheck needs it.
+11. [x] Multi-stage `Dockerfile` (python:3.12-slim, non-root user, `/config` +
         `/data` volumes, `HEALTHCHECK` on the heartbeat file's age).
-12. [ ] `docker-compose.yml` with `restart: unless-stopped`, profiles `api`,
+12. [x] `docker-compose.yml` with `restart: unless-stopped`, profiles `api`,
         `browse`, `llm`; ports bound to `127.0.0.1`.
-13. [ ] `.dockerignore` (exclude `config/settings.json`, `data/`, `.env`).
+13. [x] `.dockerignore` (exclude `config/settings.json`, `data/`, `.env`).
 
 **Phase 4: onboarding and alerts**
 14. [ ] `main.py chat-id`, `main.py check` subcommands (argparse, no new deps).
