@@ -48,7 +48,7 @@ case "${1:-}" in
         ;;
     datasette)
         HOST="$(resolve_host)"
-        exec "$PY" -m datasette serve data/listings.db \
+        exec "$PY" -m datasette serve "${WOHNUNGSFINDER_DATA_DIR:-data}/listings.db" \
             --host "$HOST" \
             --port "${WF_DATASETTE_PORT:-8001}" \
             --metadata analysis/metadata.json \

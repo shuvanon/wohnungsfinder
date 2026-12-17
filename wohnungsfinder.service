@@ -20,6 +20,9 @@ EnvironmentFile=-/etc/default/wohnungsfinder
 ExecStart=/bin/bash scripts/run-service.sh scraper
 Restart=on-failure
 RestartSec=30
+# Exit code 2 means "settings.json is invalid" — restarting won't help, so
+# don't loop. Fix the config, then: sudo systemctl restart wohnungsfinder
+RestartPreventExitStatus=2
 
 # Capture stdout/stderr in journald (use: journalctl -u wohnungsfinder -f)
 StandardOutput=journal

@@ -3,10 +3,11 @@ api/server.py — Read-only HTTP API over the listings database.
 
 FastAPI app exposing listings and passed "candidates" as JSON so other tools
 (e.g. an auto-applier) can consume them over the network. Read-only — it never
-writes to the database. Bind it to your Tailscale IP so it stays private.
+writes to the database. It has no authentication: keep it on 127.0.0.1 or a
+private address (see WF_BIND_HOST in the README).
 
 Run (dev):   python -m api.server
-Run (prod):  uvicorn api.server:app --host <tailscale-ip> --port 8002
+Run (prod):  scripts/run-service.sh api
 """
 
 from pathlib import Path
@@ -17,10 +18,8 @@ from fastapi import FastAPI, HTTPException, Query
 from config.loader import load_config
 from api import queries
 
-BASE_DIR = Path(__file__).parent.parent
-
 _cfg = load_config()
-_DB_PATH = BASE_DIR / _cfg["scraper"]["store_file"]
+_DB_PATH = Path(_cfg["scraper"]["store_path"])
 
 app = FastAPI(
     title="Wohnungsfinder API",

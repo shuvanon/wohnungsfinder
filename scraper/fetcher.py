@@ -12,21 +12,14 @@ import time
 import requests
 from bs4 import BeautifulSoup
 
+from scraper.http import HEADERS, raise_if_rate_limited
+
 logger = logging.getLogger(__name__)
 
 _BASE_URL = "https://www.inberlinwohnen.de"
 _WOHNUNGSFINDER_URL = f"{_BASE_URL}/wohnungsfinder"
 _LIVEWIRE_URL = f"{_BASE_URL}/livewire/update"
 
-_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (X11; Linux x86_64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/123.0.0.0 Safari/537.36"
-    ),
-    "Accept-Language": "de-DE,de;q=0.9,en;q=0.8",
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-}
 
 
 def fetch_page(url: str = _WOHNUNGSFINDER_URL, timeout: int = 30):
@@ -36,13 +29,17 @@ def fetch_page(url: str = _WOHNUNGSFINDER_URL, timeout: int = 30):
     Returns:
         (BeautifulSoup, requests.Session, csrf_token: str)
 
+    Raises:
+        scraper.http.RateLimited — the site answered 429 (or 503 + Retry-After)
+
     The session and CSRF token are needed for subsequent Livewire pagination
     calls. The session carries the cookies set by the initial response.
     """
     logger.debug(f"GET {url}")
     session = requests.Session()
-    session.headers.update(_HEADERS)
+    session.headers.update(HEADERS)
     response = session.get(url, timeout=timeout)
+    raise_if_rate_limited(response, url)
     response.raise_for_status()
     logger.debug(f"Response {response.status_code}, {len(response.content)} bytes")
 
@@ -75,6 +72,7 @@ def fetch_livewire_page(
       Body: { components: [{ snapshot, updates: {}, calls: [setPage call] }] }
 
     Returns the parsed JSON response or {} on failure.
+    Raises scraper.http.RateLimited if the site asks us to slow down.
     """
     headers = {
         "X-CSRF-TOKEN": csrf_token,
@@ -108,6 +106,17 @@ def fetch_livewire_page(
                 headers=headers,
                 timeout=timeout,
             )
+        except requests.RequestException as e:
+            logger.warning(f"Livewire page {page} fetch failed (attempt {attempt}/3): {e}")
+            if attempt < 3:
+                time.sleep(2 ** attempt)
+            continue
+
+        # "Slow down" is not a transient error: stop the whole cycle instead
+        # of retrying into it (RateLimited propagates to the main loop).
+        raise_if_rate_limited(resp, _LIVEWIRE_URL)
+
+        try:
             resp.raise_for_status()
             return resp.json()
         except Exception as e:

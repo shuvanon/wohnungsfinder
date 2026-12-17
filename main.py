@@ -10,10 +10,12 @@ import random
 import signal
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
-from config.loader         import load_config
+from config.loader         import ConfigError, load_config
 from scraper.fetcher       import fetch_page
+from scraper.http          import RateLimited
 from scraper.parser        import parse_listings
 from scraper.detail_fetcher import fetch_detail_text
 from scraper.store         import ListingStore
@@ -22,22 +24,61 @@ from filters.priority      import PriorityScorer
 from enrich.llm            import LLMExtractor
 from notifier.telegram     import TelegramNotifier
 from notifier.formatter    import format_notification
+from version               import __version__
 
 BASE_DIR = Path(__file__).parent
 
+# After a failed cycle the next wait doubles (interval, 2×, 4×, …) up to this.
+MAX_BACKOFF_SECONDS = 60 * 60
 
-def setup_logging(log_file: str, level: str) -> None:
-    log_path = BASE_DIR / log_file
-    log_path.parent.mkdir(parents=True, exist_ok=True)
+
+def setup_logging(log_path: str | None, level: str) -> None:
+    """
+    Log to stdout always (journald and Docker capture it). Also write a file
+    only when scraper.log_file is set.
+    """
+    handlers: list[logging.Handler] = [logging.StreamHandler(sys.stdout)]
+    if log_path:
+        Path(log_path).parent.mkdir(parents=True, exist_ok=True)
+        handlers.append(logging.FileHandler(log_path, encoding="utf-8"))
 
     logging.basicConfig(
         level=getattr(logging, level.upper(), logging.INFO),
         format="%(asctime)s  %(levelname)-8s  %(name)s — %(message)s",
-        handlers=[
-            logging.FileHandler(log_path),
-            logging.StreamHandler(sys.stdout),
-        ],
+        handlers=handlers,
     )
+
+
+@dataclass
+class CycleOutcome:
+    """What a cycle reports to the main loop, which decides how long to wait."""
+    ok: bool
+    retry_after: int | None = None   # seconds the site asked us to wait
+
+
+def next_sleep_seconds(
+    base: float,
+    jitter: float,
+    consecutive_failures: int,
+    retry_after: int | None = None,
+    rng: random.Random | None = None,
+) -> int:
+    """
+    Seconds to sleep before the next cycle.
+
+    Normal: base ± jitter. After failures in a row the base doubles each time
+    (1 failure = normal wait, 2 = 2×, 3 = 4×, …) up to MAX_BACKOFF_SECONDS, so
+    a broken site or a block is not hammered every interval. A Retry-After from
+    the site is a lower bound.
+    """
+    rng = rng or random
+    wait = base
+    if consecutive_failures > 1:
+        wait = min(base * 2 ** (consecutive_failures - 1), MAX_BACKOFF_SECONDS)
+    wait += rng.randint(-int(jitter), int(jitter))
+    if retry_after:
+        wait = max(wait, retry_after)
+    return int(max(wait, 60))
 
 
 # ── Single scrape cycle ────────────────────────────────────────────────────────
@@ -97,22 +138,26 @@ def run_cycle(
     scorer:    PriorityScorer,
     extractor: LLMExtractor,
     notifier:  TelegramNotifier | None,
-) -> None:
+) -> CycleOutcome:
     logger = logging.getLogger(__name__)
     scraper_cfg = cfg["scraper"]
 
-    # 1. Fetch
+    # 1. Fetch + 2. Parse (passes session + csrf for Livewire pagination).
+    #    A "slow down" from the site ends the cycle; the main loop waits at
+    #    least as long as it asked.
     try:
         soup, session, csrf_token = fetch_page(scraper_cfg["url"], timeout=scraper_cfg.get("request_timeout", 30))
+        listings = parse_listings(soup, session=session, csrf_token=csrf_token)
+    except RateLimited as e:
+        logger.warning(f"Site asked us to slow down — {e}")
+        return CycleOutcome(ok=False, retry_after=e.retry_after)
     except Exception as e:
         logger.error(f"Fetch failed: {e}")
-        return
+        return CycleOutcome(ok=False)
 
-    # 2. Parse (passes session + csrf for Livewire pagination)
-    listings = parse_listings(soup, session=session, csrf_token=csrf_token)
     if not listings:
         logger.warning("Parser returned 0 listings — page structure may have changed")
-        return
+        return CycleOutcome(ok=False)
 
     # 3. Discover new listings and mark them seen immediately (so a crash never
     #    re-notifies). New rows enter the queue as pending (processed_at NULL).
@@ -130,7 +175,7 @@ def run_cycle(
                 blocked += 1
             store.mark_processed(listing["url"])
         logger.info(f"Cycle complete — {notified} notified, {blocked} blocked")
-        return
+        return CycleOutcome(ok=True)
 
     # 4b. Enrichment on. The detail page is authoritative and the local LLM is a
     #     single stream, so we decouple discovery from a bounded drain: discover
@@ -180,19 +225,29 @@ def run_cycle(
         f"Cycle complete — {notified} notified, {blocked + cheap_blocked} blocked, "
         f"{remaining} pending"
     )
+    return CycleOutcome(ok=True)
 
 
 # ── Main loop ──────────────────────────────────────────────────────────────────
 
 def main() -> None:
-    cfg = load_config()
+    try:
+        cfg = load_config()
+    except ConfigError as e:
+        # Exit code 2 = "fix your config"; the systemd unit does not restart on it.
+        print(f"Configuration error: {e}", file=sys.stderr)
+        sys.exit(2)
     scraper_cfg = cfg["scraper"]
 
-    setup_logging(scraper_cfg["log_file"], scraper_cfg.get("log_level", "INFO"))
+    setup_logging(scraper_cfg["log_path"], scraper_cfg.get("log_level", "INFO"))
     logger = logging.getLogger(__name__)
-    logger.info("Wohnungsfinder scraper starting up")
+    logger.info(f"Wohnungsfinder {__version__} starting up")
+    for notice in cfg.get("_notices", []):
+        logger.warning(f"Config: {notice}")
+    logger.info(f"Database: {scraper_cfg['store_path']}")
 
-    store     = ListingStore(BASE_DIR / scraper_cfg["store_file"])
+    Path(scraper_cfg["store_path"]).parent.mkdir(parents=True, exist_ok=True)
+    store     = ListingStore(Path(scraper_cfg["store_path"]))
     hfilter   = HardFilter(cfg["hard_filters"])
     scorer    = PriorityScorer(cfg["priority_scoring"])
     extractor = LLMExtractor(cfg.get("llm"))
@@ -226,11 +281,15 @@ def main() -> None:
 
     signal.signal(signal.SIGTERM, _handle_sigterm)
 
+    failures = 0
     while not shutdown:
-        run_cycle(cfg, store, hfilter, scorer, extractor, notifier)
+        outcome = run_cycle(cfg, store, hfilter, scorer, extractor, notifier)
+        failures = 0 if outcome.ok else failures + 1
         if shutdown:
             break
-        sleep_secs = base_interval + random.randint(-jitter, jitter)
+        sleep_secs = next_sleep_seconds(base_interval, jitter, failures, outcome.retry_after)
+        if failures > 1:
+            logger.warning(f"{failures} failed cycles in a row — backing off")
         logger.info(f"Sleeping {sleep_secs // 60}m {sleep_secs % 60}s until next check")
         # Interruptible sleep — wakes immediately on SIGTERM
         for _ in range(sleep_secs):

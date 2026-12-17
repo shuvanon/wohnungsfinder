@@ -104,9 +104,12 @@ if [[ ! -f "$CONFIG" ]]; then
     fi
 fi
 
-if ! "$VENV_PY" -c "import json, sys; json.load(open(sys.argv[1], encoding='utf-8'))" "$CONFIG" 2>/dev/null; then
-    error "config/settings.json is not valid JSON — check for a missing comma or quote."
+# Full validation with the same loader the scraper uses (precise messages).
+if ! CONFIG_PROBLEMS=$(cd "$PROJECT_DIR" && "$VENV_PY" -c "from config.loader import load_config; load_config()" 2>&1); then
+    echo "$CONFIG_PROBLEMS" | tail -n 20
+    error "config/settings.json has problems (listed above) — fix them and re-run."
 fi
+info "config/settings.json is valid"
 
 BOT_TOKEN=$("$VENV_PY" -c "import json, sys; c=json.load(open(sys.argv[1], encoding='utf-8')); print(c.get('telegram', {}).get('bot_token', ''))" "$CONFIG")
 CHAT_IDS=$("$VENV_PY" -c "import json, sys; c=json.load(open(sys.argv[1], encoding='utf-8')); ids=c.get('telegram', {}).get('chat_ids', []); ids=[ids] if isinstance(ids, (str, int)) else ids; print(','.join(map(str, ids)))" "$CONFIG")

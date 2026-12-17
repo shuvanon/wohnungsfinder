@@ -19,17 +19,10 @@ import re
 import requests
 from bs4 import BeautifulSoup
 
+from scraper.http import HEADERS, RateLimited, raise_if_rate_limited
+
 logger = logging.getLogger(__name__)
 
-_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (X11; Linux x86_64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/123.0.0.0 Safari/537.36"
-    ),
-    "Accept-Language": "de-DE,de;q=0.9,en;q=0.8",
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-}
 
 
 def fetch_detail_text(url: str, timeout: int = 30, max_chars: int = 8000) -> str:
@@ -53,8 +46,14 @@ def fetch_detail_text(url: str, timeout: int = 30, max_chars: int = 8000) -> str
         return ""
 
     try:
-        resp = requests.get(url, headers=_HEADERS, timeout=timeout)
+        resp = requests.get(url, headers=HEADERS, timeout=timeout)
+        raise_if_rate_limited(resp, url)
         resp.raise_for_status()
+    except RateLimited as e:
+        # Each listing lives on a different landlord site, so one site's
+        # "slow down" must not stop the cycle — skip this page, keep list data.
+        logger.warning(f"Detail fetch skipped, {e}")
+        return ""
     except Exception as e:
         logger.warning(f"Detail fetch failed for {url}: {e}")
         return ""

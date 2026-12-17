@@ -49,6 +49,7 @@ On the **first run**, all current listings are silently saved as "seen" — no n
 ```
 wohnungsfinder/
 ├── main.py                        # Entry point and scrape loop
+├── version.py                     # Version + project URL (used in the User-Agent)
 ├── requirements.txt               # Runtime dependencies
 ├── setup.sh                       # One-command Ubuntu server setup
 ├── wohnungsfinder.service         # systemd unit for 24/7 operation
@@ -57,11 +58,12 @@ wohnungsfinder/
 │   └── run-service.sh             # launcher used by the systemd units (venv + bind address)
 ├── README.md
 ├── config/
-│   ├── loader.py                  # Config validation
+│   ├── loader.py                  # Config loading, env overrides, validation, path resolution
 │   ├── settings.json.example      # Config template (tracked)
 │   └── settings.json              # Your real config — gitignored, created from the template
 ├── scraper/
 │   ├── fetcher.py                 # HTTP fetching + Livewire pagination
+│   ├── http.py                    # Shared User-Agent + rate-limit (429/Retry-After) handling
 │   ├── parser.py                  # Livewire snapshots → listing dicts
 │   ├── detail_fetcher.py          # Fetch + clean a listing's detail page
 │   └── store.py                   # SQLite store (listings + filter audit log)
@@ -80,11 +82,9 @@ wohnungsfinder/
 ├── analysis/
 │   ├── metadata.json              # Datasette canned queries + facets
 │   └── datasette.service          # systemd unit for the data browser
-├── data/
+├── data/                          # default data dir (override: WOHNUNGSFINDER_DATA_DIR)
 │   ├── berlin_postcodes.json      # Postcode → Bezirk mapping
 │   └── listings.db                # SQLite database (auto-created on first run)
-├── logs/
-│   └── scraper.log                # Log file (auto-created on first run)
 └── tests/
     ├── fixtures.py                # Shared test listing dicts
     ├── test_parser.py             # 22 tests
@@ -95,6 +95,9 @@ wohnungsfinder/
     ├── test_detail_fetcher.py     # 7 tests
     ├── test_llm.py                # 28 tests
     ├── test_api.py                # 10 tests
+    ├── test_config.py             # 40 tests
+    ├── test_http.py               # 16 tests
+    ├── test_main.py               # 12 tests
     └── test_telegram.py           # 29 tests
 ```
 
@@ -164,7 +167,7 @@ chmod +x setup.sh
 sudo ./setup.sh
 ```
 
-The script checks the Python version, creates a virtual environment in `./venv` and installs the dependencies into it (Ubuntu 24.04+ refuses system-wide `pip install`), runs all 200 tests, and offers to install the systemd service. `sudo` is only needed for that last step; everything else runs as your own user, so `venv/`, `data/` and `logs/` stay owned by you. If venv creation fails, install it with `sudo apt install python3-venv` and re-run. When asked `Install as a systemd service? [y/N]` → type `y`.
+The script checks the Python version, creates a virtual environment in `./venv` and installs the dependencies into it (Ubuntu 24.04+ refuses system-wide `pip install`), validates your config, runs all 268 tests, and offers to install the systemd service. `sudo` is only needed for that last step; everything else runs as your own user, so `venv/`, `data/` and `logs/` stay owned by you. If venv creation fails, install it with `sudo apt install python3-venv` and re-run. When asked `Install as a systemd service? [y/N]` → type `y`.
 
 ### 5. Verify
 
@@ -208,12 +211,44 @@ sqlite3 ~/services/wohnungsfinder/data/listings.db
 
 All settings live in `config/settings.json`. Restart the service after any change.
 
+The file is **checked at startup**. Typos in key names, text where a number
+belongs (`"900"` instead of `900`), a scoring rule with two match types, and
+similar mistakes stop the scraper with a list of every problem and its location,
+for example:
+
+```
+config/settings.json has 2 problems:
+  - hard_filters.max_total_rnt: unknown setting (typo?)
+  - priority_scoring.rules[3].max (rule "Large: 3+ rooms"): Input should be a valid number
+```
+
+The scraper then exits with code 2, and the systemd unit does not restart it in
+a loop. Fix the file and `sudo systemctl restart wohnungsfinder`. Keys starting
+with `_` (e.g. `"_comment": "..."`) are ignored, so you can annotate the file.
+`config_version` (currently `1`) marks the file format; leave it as shipped.
+
+### Environment variables
+
+| Variable | Effect |
+|---|---|
+| `WOHNUNGSFINDER_CONFIG` | Path to the settings file (default `config/settings.json`) |
+| `WOHNUNGSFINDER_DATA_DIR` | Directory for the database (default `data/`) |
+| `TELEGRAM_BOT_TOKEN` | Overrides `telegram.bot_token` |
+| `TELEGRAM_CHAT_IDS` | Overrides `telegram.chat_ids` (comma-separated: `111,222`) |
+| `LLM_API_KEY` | API key for the LLM endpoint (name set by `llm.api_key_env`) |
+
+With systemd, put these in `/etc/default/wohnungsfinder` (read by all units),
+which keeps the bot token out of `settings.json`. Make that file readable by
+root only: `sudo chmod 600 /etc/default/wohnungsfinder`.
+
 ### `telegram`
 
 | Key | Type | Description |
 |---|---|---|
-| `bot_token` | string | Token from @BotFather |
-| `chat_ids` | string or list | One chat ID or a list of chat IDs |
+| `bot_token` | string | Token from @BotFather (or set `TELEGRAM_BOT_TOKEN`) |
+| `chat_ids` | string or list | One chat ID or a list of chat IDs (or set `TELEGRAM_CHAT_IDS`) |
+
+The whole `telegram` section is optional when both environment variables are set.
 
 ### `hard_filters`
 
@@ -277,12 +312,19 @@ Rule match types:
 
 | Key | Default | Description |
 |---|---|---|
-| `interval_minutes` | `12` | How often to check for new listings |
-| `jitter_minutes` | `3` | Random ± added to interval (avoids fixed schedule) |
+| `interval_minutes` | `12` | How often to check for new listings. **Minimum 10**: lower values are raised to 10 with a warning |
+| `jitter_minutes` | `3` | Random ± added to interval (avoids fixed schedule). Minimum 2, at most half the interval |
 | `request_timeout` | `30` | HTTP timeout in seconds |
-| `store_file` | `data/listings.db` | Path to SQLite database |
-| `log_file` | `logs/scraper.log` | Path to log file |
+| `store_file` | `listings.db` | SQLite database. Relative paths are inside the data dir (`WOHNUNGSFINDER_DATA_DIR`, default `data/`); the older spelling `data/listings.db` means the same file |
+| `log_file` | *(unset)* | Optional extra log file, relative to the project folder. Unset = log to stdout only (journald / Docker capture it) |
 | `log_level` | `INFO` | `DEBUG`, `INFO`, `WARNING`, or `ERROR` |
+
+**Pacing when things go wrong.** If a cycle fails (site unreachable, or 0
+listings parsed), the next wait doubles each time it fails again (12 → 24 → 48
+min, capped at 60 min) and returns to normal after a good cycle. If the site
+answers *429 Too Many Requests* (or 503 with a `Retry-After`), the cycle stops
+immediately and the next one waits at least as long as the site asked. Requests
+identify themselves as `wohnungsfinder/<version> (+https://github.com/shuvanon/wohnungsfinder)`.
 
 ### `llm` (optional detail-page enrichment)
 
@@ -483,7 +525,7 @@ python3 -m unittest discover -s tests -v   # no extra dependency
 
 Safe to run anytime, including on the deployment server — every test mocks HTTP and uses in-memory SQLite, so it never touches `settings.json`, the live database, or sends Telegram messages.
 
-200 tests covering parser, hard filter, priority scorer, store, detail fetcher, LLM extraction, API, formatter, and Telegram notifier.
+268 tests covering parser, hard filter, priority scorer, store, detail fetcher, LLM extraction, API, formatter, Telegram notifier, config loader, HTTP rate-limit handling, and the main loop's pacing.
 
 ## Updating the code
 
@@ -510,8 +552,10 @@ This is a personal tool, published for reference and for personal use. If you ru
 
 - **Be polite to the sites you scrape.** The defaults are deliberately gentle —
   one pass every ~12 minutes with random jitter, and detail-page fetches are
-  naturally spaced by the enrichment step. Please don't shorten the interval or
-  strip the pacing.
+  naturally spaced by the enrichment step. The code enforces a 10-minute
+  minimum, backs off after failures, honours `Retry-After`, and sends an honest
+  User-Agent. Please don't patch these out: every copy of this tool hits the
+  same site.
 - **Check the Terms of Use** of inberlinwohnen.de and of each landlord's site
   before running it, and comply with them. How you use this tool is your
   responsibility.

@@ -236,14 +236,14 @@ Ordered so each phase is shippable on its own.
 5. [x] Fix the template's `llm.base_url` placeholder (`http://base_url:8000/v1`
        → `http://localhost:8000/v1`, matching the README).
 
-**Phase 2: config and safety**
-6. [ ] `WOHNUNGSFINDER_CONFIG` / `WOHNUNGSFINDER_DATA_DIR` env vars; relative
+**Phase 2: config and safety** — done 2026-12-17. Notes: validation only checks the file (the dict passed on is unchanged); exit code 2 on a bad config, and the unit won't restart-loop on it; jitter is also capped at half the interval (a larger value allowed near-zero sleeps); backoff doubles per failed cycle up to 60 min; `version.py` holds `__version__ = "0.9.0"` until Phase 5 tags 1.0.0.
+6. [x] `WOHNUNGSFINDER_CONFIG` / `WOHNUNGSFINDER_DATA_DIR` env vars; relative
        `store_file` resolves against the data dir.
-7. [ ] Env overrides for `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_IDS`.
-8. [ ] pydantic config models with path-precise errors; `config_version: 1`.
-9. [ ] Clamp interval ≥ 10 min / jitter ≥ 2 min; backoff with `Retry-After`;
+7. [x] Env overrides for `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_IDS`.
+8. [x] pydantic config models with path-precise errors; `config_version: 1`.
+9. [x] Clamp interval ≥ 10 min / jitter ≥ 2 min; backoff with `Retry-After`;
        honest versioned User-Agent (one shared constant for both fetchers).
-10. [ ] Stdout-only logging unless `log_file` is set.
+10. [x] Stdout-only logging unless `log_file` is set.
 
 **Phase 3: container**
 11. [ ] Multi-stage `Dockerfile` (python:3.12-slim, non-root user, `/config` +
