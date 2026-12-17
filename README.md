@@ -48,7 +48,8 @@ On the **first run**, all current listings are silently saved as "seen" — no n
 
 ```
 wohnungsfinder/
-├── main.py                        # Entry point and scrape loop
+├── main.py                        # Entry point: scrape loop + `check` / `chat-id` commands
+├── commands.py                    # The `check` and `chat-id` setup commands
 ├── version.py                     # Version + project URL (used in the User-Agent)
 ├── requirements.txt               # Runtime dependencies
 ├── Dockerfile                     # Container image (non-root, healthcheck)
@@ -77,7 +78,8 @@ wohnungsfinder/
 │   ├── hard_filter.py             # Block unwanted listings
 │   └── priority.py                # Score and label remaining listings
 ├── notifier/
-│   ├── telegram.py                # Multi-recipient Telegram delivery
+│   ├── telegram.py                # Multi-recipient Telegram delivery + Bot API helper
+│   ├── alerts.py                  # Breakage alert / recovery message to the admin chat
 │   └── formatter.py               # Build notification message text
 ├── api/
 │   ├── queries.py                 # Read-only DB queries
@@ -91,18 +93,20 @@ wohnungsfinder/
 │   └── listings.db                # SQLite database (auto-created on first run)
 └── tests/
     ├── fixtures.py                # Shared test listing dicts
-    ├── test_parser.py             # 22 tests
-    ├── test_hard_filter.py        # 22 tests
+    ├── test_parser.py             # 41 tests
+    ├── test_hard_filter.py        # 24 tests
     ├── test_priority.py           # 18 tests
     ├── test_store.py              # 29 tests
     ├── test_formatter.py          # 14 tests
     ├── test_detail_fetcher.py     # 7 tests
     ├── test_llm.py                # 28 tests
     ├── test_api.py                # 10 tests
-    ├── test_config.py             # 41 tests
+    ├── test_config.py             # 45 tests
     ├── test_http.py               # 16 tests
-    ├── test_main.py               # 17 tests
-    └── test_telegram.py           # 29 tests
+    ├── test_main.py               # 22 tests
+    ├── test_alerts.py             # 11 tests
+    ├── test_commands.py           # 18 tests
+    └── test_telegram.py           # 41 tests
 ```
 
 ## Run with Docker (recommended)
@@ -114,18 +118,26 @@ Docker Desktop on Windows/macOS.
 git clone https://github.com/shuvanon/wohnungsfinder.git
 cd wohnungsfinder
 cp config/settings.json.example config/settings.json   # your filters — see Configuration reference
-cp .env.example .env                                   # TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_IDS
-docker compose up -d --build
+cp .env.example .env                                   # put TELEGRAM_BOT_TOKEN in it
+docker compose build
+
+# Send your bot any message in Telegram, then:
+docker compose run --rm wohnungsfinder chat-id         # prints your chat ID → TELEGRAM_CHAT_IDS in .env
+docker compose run --rm wohnungsfinder check           # tests everything, sends a test message
+
+docker compose up -d
 docker compose logs -f wohnungsfinder
 ```
 
-To create the bot and find chat IDs, follow [step 2 below](#2-set-up-telegram).
-The first cycle saves the current listings silently; notifications start with
-the next new listing.
+To create the bot, see [step 2 below](#2-set-up-telegram). What `check` and
+`chat-id` do is described under [Setup commands](#setup-commands). The first
+cycle saves the current listings silently; notifications start with the next
+new listing.
 
 | Task | Command |
 |---|---|
 | Status and health | `docker compose ps` (shows `healthy` once the loop is running) |
+| Test the setup | `docker compose run --rm wohnungsfinder check` |
 | Follow logs | `docker compose logs -f wohnungsfinder` |
 | Apply a config change | `docker compose restart wohnungsfinder` |
 | Update | `git pull && docker compose up -d --build` (the database migrates itself) |
@@ -178,10 +190,14 @@ git clone https://github.com/youruser/wohnungsfinder.git ~/services/wohnungsfind
 **Get each recipient's chat ID:**
 
 1. Each person searches for your bot by username and sends it any message
-2. Open `https://api.telegram.org/botYOUR_TOKEN/getUpdates` in a browser
-3. Find `"chat": {"id": 123456789}` — that number is their chat ID
+   (for a group: add the bot to the group and send a message there).
+2. Run `main.py chat-id` (Docker: `docker compose run --rm wohnungsfinder chat-id`;
+   without Docker, after step 4: `venv/bin/python main.py chat-id`). It lists
+   everyone who messaged the bot in the last 24 hours, ready to paste.
 
-If `getUpdates` returns an empty result, try `https://api.telegram.org/botYOUR_TOKEN/getUpdates?offset=-1` to force the latest update.
+Before the project is installed you can also open
+`https://api.telegram.org/botYOUR_TOKEN/getUpdates` in a browser and look for
+`"chat": {"id": 123456789}`.
 
 ### 3. Configure
 
@@ -220,16 +236,33 @@ chmod +x setup.sh
 sudo ./setup.sh
 ```
 
-The script checks the Python version, creates a virtual environment in `./venv` and installs the dependencies into it (Ubuntu 24.04+ refuses system-wide `pip install`), validates your config, runs all 274 tests, and offers to install the systemd service. `sudo` is only needed for that last step; everything else runs as your own user, so `venv/`, `data/` and `logs/` stay owned by you. If venv creation fails, install it with `sudo apt install python3-venv` and re-run. When asked `Install as a systemd service? [y/N]` → type `y`.
+The script checks the Python version, creates a virtual environment in `./venv` and installs the dependencies into it (Ubuntu 24.04+ refuses system-wide `pip install`), validates your config, runs all 324 tests, and offers to install the systemd service. `sudo` is only needed for that last step; everything else runs as your own user, so `venv/`, `data/` and `logs/` stay owned by you. If venv creation fails, install it with `sudo apt install python3-venv` and re-run. When asked `Install as a systemd service? [y/N]` → type `y`.
 
 ### 5. Verify
 
 ```bash
+venv/bin/python main.py check          # config, data folder, site, Telegram test message, LLM
 sudo systemctl status wohnungsfinder
 sudo journalctl -u wohnungsfinder -f
 ```
 
 You should see the scraper start, paginate through ~240 listings across ~24 pages, and go to sleep for ~12 minutes.
+
+## Setup commands
+
+`main.py` runs the scraper loop by default. Two extra commands help with setup;
+both use the same config and environment variables as the loop.
+
+| Command | What it does |
+|---|---|
+| `main.py check` | Tests each part once and says what to fix: the config is valid, the data folder is writable, the site answers with listings (one page request), the bot token works, a test message reaches every chat ID (and the admin chat), and the LLM endpoint answers. |
+| `main.py check --skip-site` / `--skip-telegram` | The same without contacting the site or Telegram. |
+| `main.py chat-id` | Lists the chats that messaged your bot in the last 24 hours, with a line to paste into `.env` or `settings.json`. Needs only the bot token, so it works before the rest of the config is done. It does not mark the messages as read, so you can run it again. |
+| `main.py --version` | Prints the version. |
+
+Exit codes: `0` all good, `1` something needs attention (the output says what),
+`2` the config is invalid. With Docker, prefix the command:
+`docker compose run --rm wohnungsfinder check`.
 
 ## Useful commands
 
@@ -288,6 +321,7 @@ with `_` (e.g. `"_comment": "..."`) are ignored, so you can annotate the file.
 | `WOHNUNGSFINDER_DATA_DIR` | Directory for the database (default `data/`) |
 | `TELEGRAM_BOT_TOKEN` | Overrides `telegram.bot_token` |
 | `TELEGRAM_CHAT_IDS` | Overrides `telegram.chat_ids` (comma-separated: `111,222`) |
+| `TELEGRAM_ADMIN_CHAT_ID` | Overrides `telegram.admin_chat_id` |
 | `LLM_API_KEY` | API key for the LLM endpoint (name set by `llm.api_key_env`) |
 
 With systemd, put these in `/etc/default/wohnungsfinder` (read by all units),
@@ -300,8 +334,18 @@ root only: `sudo chmod 600 /etc/default/wohnungsfinder`.
 |---|---|---|
 | `bot_token` | string | Token from @BotFather (or set `TELEGRAM_BOT_TOKEN`) |
 | `chat_ids` | string or list | One chat ID or a list of chat IDs (or set `TELEGRAM_CHAT_IDS`) |
+| `admin_chat_id` | string | Where breakage alerts go. Empty (default) = the first chat ID |
+| `alert_after_failures` | integer | Alert after this many failed checks in a row (default `3`; `0` turns alerts off) |
 
 The whole `telegram` section is optional when both environment variables are set.
+
+**Breakage alerts.** A scraper fails quietly: if the site changes its layout or
+blocks requests, no listings arrive and nothing looks wrong. So after
+`alert_after_failures` failed checks in a row (the site is unreachable, asks us
+to slow down, or the page yields 0 listings), the admin chat gets one message
+with the last error and a hint. When a check works again it gets one "works
+again" message. Nothing is sent in between, however long the outage. Without
+Telegram the alert is written to the log instead.
 
 ### `hard_filters`
 
@@ -578,7 +622,7 @@ python3 -m unittest discover -s tests -v   # no extra dependency
 
 Safe to run anytime, including on the deployment server — every test mocks HTTP and uses in-memory SQLite, so it never touches `settings.json`, the live database, or sends Telegram messages.
 
-274 tests covering parser, hard filter, priority scorer, store, detail fetcher, LLM extraction, API, formatter, Telegram notifier, config loader, HTTP rate-limit handling, and the main loop's pacing and heartbeat.
+324 tests covering parser, hard filter, priority scorer, store, detail fetcher, LLM extraction, API, formatter, Telegram notifier, breakage alerts, the `check` and `chat-id` commands, config loader, HTTP rate-limit handling, and the main loop's pacing, heartbeat and command line.
 
 ## Updating the code
 

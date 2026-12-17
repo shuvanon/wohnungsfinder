@@ -14,6 +14,7 @@ Environment variables:
     WOHNUNGSFINDER_DATA_DIR  directory for the DB    (default: data/)
     TELEGRAM_BOT_TOKEN       overrides telegram.bot_token
     TELEGRAM_CHAT_IDS        overrides telegram.chat_ids (comma-separated)
+    TELEGRAM_ADMIN_CHAT_ID   overrides telegram.admin_chat_id
 
 Validation only *checks* the file: the dict returned is the file's own content
 (plus the overrides and derived keys below), so the rest of the code keeps
@@ -83,6 +84,10 @@ class _Section(BaseModel):
 class TelegramConfig(_Section):
     bot_token: str = ""
     chat_ids: Any = []
+    # Where breakage alerts go; empty = the first chat ID.
+    admin_chat_id: Any = ""
+    # Alert after this many failed cycles in a row; 0 turns alerts off.
+    alert_after_failures: int = 3
 
     @field_validator("chat_ids")
     @classmethod
@@ -91,6 +96,20 @@ class TelegramConfig(_Section):
         for item in items:
             if isinstance(item, bool) or not isinstance(item, (str, int)):
                 raise ValueError("must be a chat ID (text or number) or a list of them")
+        return v
+
+    @field_validator("admin_chat_id")
+    @classmethod
+    def _admin_shape(cls, v):
+        if isinstance(v, bool) or not isinstance(v, (str, int)):
+            raise ValueError("must be a single chat ID (text or number)")
+        return v
+
+    @field_validator("alert_after_failures")
+    @classmethod
+    def _alert_not_negative(cls, v):
+        if v < 0:
+            raise ValueError("must not be negative (0 turns alerts off)")
         return v
 
 
@@ -282,7 +301,8 @@ def _read_json(path: Path) -> dict:
 def _apply_env_overrides(cfg: dict, notices: list[str]) -> None:
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_ids = os.environ.get("TELEGRAM_CHAT_IDS", "").strip()
-    if not (token or chat_ids):
+    admin = os.environ.get("TELEGRAM_ADMIN_CHAT_ID", "").strip()
+    if not (token or chat_ids or admin):
         return
     telegram = cfg.get("telegram")
     if not isinstance(telegram, dict):
@@ -293,6 +313,9 @@ def _apply_env_overrides(cfg: dict, notices: list[str]) -> None:
     if chat_ids:
         telegram["chat_ids"] = [c.strip() for c in chat_ids.split(",") if c.strip()]
         notices.append("telegram.chat_ids taken from TELEGRAM_CHAT_IDS")
+    if admin:
+        telegram["admin_chat_id"] = admin
+        notices.append("telegram.admin_chat_id taken from TELEGRAM_ADMIN_CHAT_ID")
 
 
 def _enforce_politeness(scraper: dict, notices: list[str]) -> None:

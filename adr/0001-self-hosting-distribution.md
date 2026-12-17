@@ -252,9 +252,9 @@ Ordered so each phase is shippable on its own.
         `browse`, `llm`; ports bound to `127.0.0.1`.
 13. [x] `.dockerignore` (exclude `config/settings.json`, `data/`, `.env`).
 
-**Phase 4: onboarding and alerts**
-14. [ ] `main.py chat-id`, `main.py check` subcommands (argparse, no new deps).
-15. [ ] Consecutive-failure tracking → admin alert + recovery message;
+**Phase 4: onboarding and alerts** — done 2026-12-17. Notes: `check` makes one page request (no pagination) and sends a test message to every chat plus a separate admin chat; it also tests the LLM endpoint via `/models`. `chat-id` needs only the bot token (it falls back to `TELEGRAM_BOT_TOKEN` when the rest of the config is unfinished) and calls `getUpdates` without `offset` or `allowed_updates`, so it neither consumes messages nor changes the bot's stored settings. The alert threshold is configurable (`telegram.alert_after_failures`, `0` = off); an undelivered alert is retried on the next failed cycle. Alert state is in memory, so a restart during an outage can send a second alert. Also fixed: `requests` error messages contain the API URL and so the bot token; everything logged or raised by the notifier is now redacted.
+14. [x] `main.py chat-id`, `main.py check` subcommands (argparse, no new deps).
+15. [x] Consecutive-failure tracking → admin alert + recovery message;
         heartbeat file.
 
 **Phase 5: releases**

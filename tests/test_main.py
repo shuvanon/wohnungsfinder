@@ -57,21 +57,28 @@ class TestRunCycleOutcome(unittest.TestCase):
 
     @patch("main.fetch_page", side_effect=RateLimited("https://example.test/", 600))
     def test_rate_limited(self, _):
-        self.assertEqual(self._run(), CycleOutcome(ok=False, retry_after=600))
+        outcome = self._run()
+        self.assertEqual((outcome.ok, outcome.retry_after), (False, 600))
+        self.assertIn("slow down", outcome.reason)
 
     @patch("main.parse_listings", side_effect=RateLimited("https://example.test/livewire", None))
     @patch("main.fetch_page", return_value=(MagicMock(), MagicMock(), "csrf"))
     def test_rate_limited_during_pagination(self, *_):
-        self.assertEqual(self._run(), CycleOutcome(ok=False, retry_after=None))
+        outcome = self._run()
+        self.assertEqual((outcome.ok, outcome.retry_after), (False, None))
 
     @patch("main.fetch_page", side_effect=ConnectionError("down"))
     def test_fetch_error_is_failure(self, _):
-        self.assertFalse(self._run().ok)
+        outcome = self._run()
+        self.assertFalse(outcome.ok)
+        self.assertEqual(outcome.reason, "Fetch failed: down")
 
     @patch("main.parse_listings", return_value=[])
     @patch("main.fetch_page", return_value=(MagicMock(), MagicMock(), "csrf"))
     def test_zero_listings_is_failure(self, *_):
-        self.assertFalse(self._run().ok)
+        outcome = self._run()
+        self.assertFalse(outcome.ok)
+        self.assertIn("0 listings", outcome.reason)
 
     @patch("main.parse_listings", return_value=[{"url": "https://x.test/1"}])
     @patch("main.fetch_page", return_value=(MagicMock(), MagicMock(), "csrf"))
@@ -143,3 +150,35 @@ class TestHealthcheck(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCommandLine(unittest.TestCase):
+
+    @patch("main.run_forever")
+    def test_no_command_runs_the_loop(self, run):
+        main.main([])
+        run.assert_called_once()
+
+    @patch("main.run_forever")
+    def test_run_command(self, run):
+        main.main(["run"])
+        run.assert_called_once()
+
+    @patch("commands.check", return_value=1)
+    def test_check_exit_code_and_flags(self, check):
+        with self.assertRaises(SystemExit) as ctx:
+            main.main(["check", "--skip-site"])
+        self.assertEqual(ctx.exception.code, 1)
+        check.assert_called_once_with(skip_site=True, skip_telegram=False)
+
+    @patch("commands.chat_id", return_value=0)
+    def test_chat_id_command(self, chat_id):
+        with self.assertRaises(SystemExit) as ctx:
+            main.main(["chat-id"])
+        self.assertEqual(ctx.exception.code, 0)
+
+    def test_unknown_command_is_usage_error(self):
+        with patch("sys.stderr"), self.assertRaises(SystemExit) as ctx:
+            main.main(["scrape"])
+        self.assertEqual(ctx.exception.code, 2)
+

@@ -5,7 +5,9 @@
     "bot_token": "YOUR_BOT_TOKEN",
     "chat_ids": [
       "YOUR_CHAT_ID_HERE"
-    ]
+    ],
+    "admin_chat_id": "",
+    "alert_after_failures": 3
   },
 
   "hard_filters": {

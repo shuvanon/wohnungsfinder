@@ -2,9 +2,15 @@
 main.py — Entry point.
 
 Orchestrates the scrape → filter → score → notify loop.
-Run this directly:  python main.py
+
+    python main.py            run the loop (same as `python main.py run`)
+    python main.py check      test the setup: config, data folder, site, Telegram, LLM
+    python main.py chat-id    list the chat IDs of people who messaged your bot
+
+Exit code 2 always means "fix your config".
 """
 
+import argparse
 import json
 import logging
 import os
@@ -24,6 +30,7 @@ from scraper.store         import ListingStore
 from filters.hard_filter   import HardFilter
 from filters.priority      import PriorityScorer
 from enrich.llm            import LLMExtractor
+from notifier.alerts       import FailureAlerter
 from notifier.telegram     import TelegramNotifier
 from notifier.formatter    import format_notification
 from version               import __version__
@@ -75,6 +82,7 @@ class CycleOutcome:
     """What a cycle reports to the main loop, which decides how long to wait."""
     ok: bool
     retry_after: int | None = None   # seconds the site asked us to wait
+    reason: str | None = None        # why it failed (shown in the admin alert)
 
 
 def next_sleep_seconds(
@@ -171,14 +179,14 @@ def run_cycle(
         listings = parse_listings(soup, session=session, csrf_token=csrf_token)
     except RateLimited as e:
         logger.warning(f"Site asked us to slow down — {e}")
-        return CycleOutcome(ok=False, retry_after=e.retry_after)
+        return CycleOutcome(ok=False, retry_after=e.retry_after, reason=f"Site asked us to slow down — {e}")
     except Exception as e:
         logger.error(f"Fetch failed: {e}")
-        return CycleOutcome(ok=False)
+        return CycleOutcome(ok=False, reason=f"Fetch failed: {e}")
 
     if not listings:
         logger.warning("Parser returned 0 listings — page structure may have changed")
-        return CycleOutcome(ok=False)
+        return CycleOutcome(ok=False, reason="Parser returned 0 listings")
 
     # 3. Discover new listings and mark them seen immediately (so a crash never
     #    re-notifies). New rows enter the queue as pending (processed_at NULL).
@@ -251,13 +259,17 @@ def run_cycle(
 
 # ── Main loop ──────────────────────────────────────────────────────────────────
 
-def main() -> None:
+def load_config_or_exit() -> dict:
     try:
-        cfg = load_config()
+        return load_config()
     except ConfigError as e:
         # Exit code 2 = "fix your config"; the systemd unit does not restart on it.
         print(f"Configuration error: {e}", file=sys.stderr)
         sys.exit(2)
+
+
+def run_forever() -> None:
+    cfg = load_config_or_exit()
     scraper_cfg = cfg["scraper"]
 
     setup_logging(scraper_cfg["log_path"], scraper_cfg.get("log_level", "INFO"))
@@ -279,15 +291,17 @@ def main() -> None:
 
     # Set up Telegram (optional — falls back to stdout if not configured)
     notifier: TelegramNotifier | None = None
-    tg_cfg = cfg.get("telegram", {})
+    tg_cfg = cfg.get("telegram") or {}
     try:
-        notifier = TelegramNotifier(
-            bot_token=tg_cfg["bot_token"],
-            chat_ids=tg_cfg["chat_ids"],
-        )
+        notifier = TelegramNotifier.from_config(tg_cfg)
         logger.info("Telegram notifier ready")
     except ValueError as e:
         logger.warning(f"Telegram not configured: {str(e).rstrip('.')}. Notifications will print to stdout.")
+
+    alerter = FailureAlerter(
+        notifier.send_admin if notifier else None,
+        threshold=tg_cfg.get("alert_after_failures", 3),
+    )
 
     base_interval = scraper_cfg["interval_minutes"] * 60
     jitter        = scraper_cfg.get("jitter_minutes", 3) * 60
@@ -311,6 +325,7 @@ def main() -> None:
     while not shutdown:
         outcome = run_cycle(cfg, store, hfilter, scorer, extractor, notifier)
         failures = 0 if outcome.ok else failures + 1
+        alerter.record(outcome.ok, outcome.reason)
         state.update(last_cycle_at=_utc_iso(), consecutive_failures=failures)
         if outcome.ok:
             state["last_ok_at"] = state["last_cycle_at"]
@@ -332,6 +347,31 @@ def main() -> None:
 
     logger.info("Shutting down cleanly")
     store.close()
+
+
+# ── Command line ───────────────────────────────────────────────────────────────
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="main.py",
+        description="Watch inberlinwohnen.de for new flats and send them to Telegram.",
+    )
+    parser.add_argument("--version", action="version", version=f"wohnungsfinder {__version__}")
+    sub = parser.add_subparsers(dest="command", metavar="{run,check,chat-id}")
+    sub.add_parser("run", help="check for new listings in a loop (the default)")
+    p_check = sub.add_parser("check", help="test the setup and send a Telegram test message")
+    p_check.add_argument("--skip-site", action="store_true", help="do not contact inberlinwohnen.de")
+    p_check.add_argument("--skip-telegram", action="store_true", help="do not contact Telegram")
+    sub.add_parser("chat-id", help="list the chat IDs of people who recently messaged your bot")
+    args = parser.parse_args(argv)
+
+    if args.command == "check":
+        import commands
+        sys.exit(commands.check(skip_site=args.skip_site, skip_telegram=args.skip_telegram))
+    if args.command == "chat-id":
+        import commands
+        sys.exit(commands.chat_id())
+    run_forever()
 
 
 if __name__ == "__main__":

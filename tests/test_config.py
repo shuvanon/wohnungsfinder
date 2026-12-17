@@ -21,7 +21,8 @@ from config.loader import ConfigError, load_config
 
 EXAMPLE = Path(__file__).parent.parent / "config" / "settings.json.example"
 
-_ENV_KEYS = ("WOHNUNGSFINDER_CONFIG", "WOHNUNGSFINDER_DATA_DIR", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_IDS")
+_ENV_KEYS = ("WOHNUNGSFINDER_CONFIG", "WOHNUNGSFINDER_DATA_DIR", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_IDS",
+             "TELEGRAM_ADMIN_CHAT_ID")
 
 
 def _minimal() -> dict:
@@ -222,6 +223,11 @@ class TestEnvOverrides(_Base):
             cfg = self.load(raw)
         self.assertEqual(cfg["telegram"]["bot_token"], "999:env")
 
+    def test_admin_chat_id_from_env(self):
+        with patch.dict(os.environ, {"TELEGRAM_ADMIN_CHAT_ID": "777"}):
+            cfg = self.load(_minimal())
+        self.assertEqual(cfg["telegram"]["admin_chat_id"], "777")
+
     def test_notice_never_contains_token(self):
         with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "999:secret"}):
             cfg = self.load(_minimal())
@@ -308,3 +314,23 @@ class TestNotices(_Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAlertSettings(_Base):
+
+    def test_admin_and_threshold_accepted(self):
+        raw = _minimal()
+        raw["telegram"].update(admin_chat_id=999, alert_after_failures=0)
+        cfg = self.load(raw)
+        self.assertEqual(cfg["telegram"]["alert_after_failures"], 0)
+
+    def test_negative_threshold_rejected(self):
+        raw = _minimal()
+        raw["telegram"]["alert_after_failures"] = -1
+        self.assertConfigError(raw, "telegram.alert_after_failures", "0 turns alerts off")
+
+    def test_admin_list_rejected(self):
+        raw = _minimal()
+        raw["telegram"]["admin_chat_id"] = ["1", "2"]
+        self.assertConfigError(raw, "telegram.admin_chat_id", "single chat ID")
+

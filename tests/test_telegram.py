@@ -255,3 +255,99 @@ class TestRateLimitAndHints(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAdminAndPerChatResults(unittest.TestCase):
+
+    def test_admin_defaults_to_first_chat(self):
+        self.assertEqual(_notifier().admin_chat_id, "111")
+
+    def test_admin_placeholder_means_default(self):
+        n = TelegramNotifier(bot_token="valid-token", chat_ids=["111"], admin_chat_id="")
+        self.assertEqual(n.admin_chat_id, "111")
+
+    def test_explicit_admin(self):
+        n = TelegramNotifier(bot_token="valid-token", chat_ids=["111"], admin_chat_id=555)
+        self.assertEqual(n.admin_chat_id, "555")
+
+    def test_from_config(self):
+        n = TelegramNotifier.from_config({"bot_token": "t", "chat_ids": ["1", "2"], "admin_chat_id": "9"})
+        self.assertEqual((n.chat_ids, n.admin_chat_id), (["1", "2"], "9"))
+
+    @patch("notifier.telegram.requests.post")
+    def test_send_admin_goes_to_admin_only(self, mock_post):
+        mock_post.return_value = _ok_response()
+        n = TelegramNotifier(bot_token="valid-token", chat_ids=["111", "222"], admin_chat_id="999")
+        self.assertTrue(n.send_admin("alert"))
+        mock_post.assert_called_once()
+        self.assertEqual(mock_post.call_args.kwargs["json"]["chat_id"], "999")
+
+    @patch("notifier.telegram.requests.post")
+    def test_send_each_reports_per_chat(self, mock_post):
+        mock_post.side_effect = [_ok_response(), _err_response(400, "Bad Request: chat not found")]
+        results = _notifier().send_each("hi")
+        self.assertIsNone(results["111"])
+        self.assertIn("chat not found", results["222"])
+        self.assertIn("wrong chat ID", results["222"])
+
+
+class TestTokenNeverLeaks(unittest.TestCase):
+
+    TOKEN = "123456:SECRET-token"
+
+    def test_redact(self):
+        from notifier.telegram import redact
+        self.assertEqual(redact(f"url /bot{self.TOKEN}/sendMessage", self.TOKEN), "url /bot<bot-token>/sendMessage")
+
+    @patch("notifier.telegram.requests.post")
+    def test_network_error_is_redacted(self, mock_post):
+        import requests
+        mock_post.side_effect = requests.ConnectionError(
+            f"Max retries exceeded with url: /bot{self.TOKEN}/sendMessage")
+        n = TelegramNotifier(bot_token=self.TOKEN, chat_ids=["1"])
+        with self.assertLogs("notifier.telegram", level="ERROR") as logs:
+            self.assertFalse(n.send("hi"))
+        self.assertNotIn("SECRET", "\n".join(logs.output))
+        self.assertIn("<bot-token>", "\n".join(logs.output))
+
+    @patch("notifier.telegram.requests.post")
+    def test_call_api_error_is_redacted(self, mock_post):
+        import requests
+        from notifier.telegram import TelegramError, call_api
+        mock_post.side_effect = requests.ConnectionError(f"/bot{self.TOKEN}/getMe")
+        with self.assertRaises(TelegramError) as ctx:
+            call_api(self.TOKEN, "getMe")
+        self.assertNotIn("SECRET", str(ctx.exception))
+
+
+class TestCallApi(unittest.TestCase):
+
+    def _resp(self, status, body):
+        resp = MagicMock(ok=200 <= status < 300, status_code=status, text=str(body))
+        resp.json.return_value = body
+        return resp
+
+    @patch("notifier.telegram.requests.post")
+    def test_returns_result(self, mock_post):
+        from notifier.telegram import call_api
+        mock_post.return_value = self._resp(200, {"ok": True, "result": {"username": "flatbot"}})
+        self.assertEqual(call_api("t", "getMe"), {"username": "flatbot"})
+        self.assertTrue(mock_post.call_args.args[0].endswith("/bott/getMe"))
+
+    @patch("notifier.telegram.requests.post")
+    def test_bad_token_has_hint(self, mock_post):
+        from notifier.telegram import TelegramError, call_api
+        mock_post.return_value = self._resp(401, {"ok": False, "description": "Unauthorized"})
+        with self.assertRaises(TelegramError) as ctx:
+            call_api("t", "getMe")
+        self.assertIn("401 Unauthorized", str(ctx.exception))
+        self.assertIn("@BotFather", str(ctx.exception))
+
+    @patch("notifier.telegram.requests.post")
+    def test_webhook_conflict_has_hint(self, mock_post):
+        from notifier.telegram import TelegramError, call_api
+        mock_post.return_value = self._resp(409, {"ok": False, "description": "Conflict: webhook is active"})
+        with self.assertRaises(TelegramError) as ctx:
+            call_api("t", "getUpdates")
+        self.assertIn("webhook", str(ctx.exception))
+

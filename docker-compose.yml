@@ -21,6 +21,7 @@ x-app: &app
     # Empty values are ignored, so settings.json can hold these instead.
     TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
     TELEGRAM_CHAT_IDS: ${TELEGRAM_CHAT_IDS:-}
+    TELEGRAM_ADMIN_CHAT_ID: ${TELEGRAM_ADMIN_CHAT_ID:-}
     LLM_API_KEY: ${LLM_API_KEY:-}
   volumes:
     - type: bind
