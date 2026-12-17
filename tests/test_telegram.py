@@ -41,6 +41,27 @@ class TestInit(unittest.TestCase):
         with self.assertRaises(ValueError):
             TelegramNotifier(bot_token="YOUR_BOT_TOKEN_HERE", chat_ids=["123"])
 
+    def test_raises_on_template_token(self):
+        """The exact value shipped in settings.json.example must count as unset."""
+        with self.assertRaises(ValueError):
+            TelegramNotifier(bot_token="YOUR_BOT_TOKEN", chat_ids=["123"])
+
+    def test_raises_on_empty_token(self):
+        with self.assertRaises(ValueError):
+            TelegramNotifier(bot_token="", chat_ids=["123"])
+
+    def test_raises_when_only_placeholder_chat_ids(self):
+        with self.assertRaises(ValueError):
+            TelegramNotifier(bot_token="valid-token", chat_ids=["YOUR_CHAT_ID_HERE"])
+
+    def test_placeholder_chat_id_dropped_next_to_real_ones(self):
+        n = TelegramNotifier(bot_token="valid-token", chat_ids=["111", "YOUR_CHAT_ID_HERE"])
+        self.assertEqual(n._chat_ids, ["111"])
+
+    def test_numeric_chat_id_accepted(self):
+        n = TelegramNotifier(bot_token="valid-token", chat_ids=[123456])
+        self.assertEqual(n._chat_ids, ["123456"])
+
     def test_raises_on_empty_chat_ids(self):
         with self.assertRaises(ValueError):
             TelegramNotifier(bot_token="valid-token", chat_ids=[])
@@ -172,6 +193,64 @@ class TestSendMultipleRecipients(unittest.TestCase):
         mock_post.return_value = _err_response()
         result = _notifier(["111", "222"]).send("test")
         self.assertFalse(result)
+
+
+def _rate_limited_response(retry_after=3) -> MagicMock:
+    resp = _err_response(429, "Too Many Requests")
+    resp.json.return_value = {"ok": False, "parameters": {"retry_after": retry_after}}
+    return resp
+
+
+class TestRateLimitAndHints(unittest.TestCase):
+
+    @patch("notifier.telegram.time.sleep")
+    @patch("notifier.telegram.requests.post")
+    def test_429_waits_retry_after_then_retries(self, mock_post, mock_sleep):
+        mock_post.side_effect = [_rate_limited_response(3), _ok_response()]
+        result = TelegramNotifier(bot_token="valid-token", chat_ids=["111"]).send("x")
+        self.assertTrue(result)
+        mock_sleep.assert_called_once_with(3)
+        self.assertEqual(mock_post.call_count, 2)
+
+    @patch("notifier.telegram.time.sleep")
+    @patch("notifier.telegram.requests.post")
+    def test_429_retries_only_once(self, mock_post, mock_sleep):
+        mock_post.return_value = _rate_limited_response(1)
+        result = TelegramNotifier(bot_token="valid-token", chat_ids=["111"]).send("x")
+        self.assertFalse(result)
+        self.assertEqual(mock_post.call_count, 2)
+
+    @patch("notifier.telegram.time.sleep")
+    @patch("notifier.telegram.requests.post")
+    def test_429_wait_is_capped(self, mock_post, mock_sleep):
+        mock_post.side_effect = [_rate_limited_response(3600), _ok_response()]
+        TelegramNotifier(bot_token="valid-token", chat_ids=["111"]).send("x")
+        mock_sleep.assert_called_once_with(60)
+
+    @patch("notifier.telegram.time.sleep")
+    @patch("notifier.telegram.requests.post")
+    def test_429_without_body_uses_default_wait(self, mock_post, mock_sleep):
+        resp = _err_response(429, "Too Many Requests")
+        resp.json.side_effect = ValueError("no json")
+        mock_post.side_effect = [resp, _ok_response()]
+        TelegramNotifier(bot_token="valid-token", chat_ids=["111"]).send("x")
+        mock_sleep.assert_called_once_with(5)
+
+    @patch("notifier.telegram.requests.post")
+    def test_403_logged_as_blocked_bot(self, mock_post):
+        mock_post.return_value = _err_response(403, "Forbidden: bot was blocked by the user")
+        n = TelegramNotifier(bot_token="valid-token", chat_ids=["111"])
+        with self.assertLogs("notifier.telegram", level="ERROR") as logs:
+            self.assertFalse(n.send("x"))
+        self.assertIn("blocked the bot", logs.output[0])
+
+    @patch("notifier.telegram.requests.post")
+    def test_chat_not_found_hint(self, mock_post):
+        mock_post.return_value = _err_response(400, "Bad Request: chat not found")
+        n = TelegramNotifier(bot_token="valid-token", chat_ids=["111"])
+        with self.assertLogs("notifier.telegram", level="ERROR") as logs:
+            n.send("x")
+        self.assertIn("wrong chat ID", logs.output[0])
 
 
 if __name__ == "__main__":

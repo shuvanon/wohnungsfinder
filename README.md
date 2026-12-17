@@ -53,6 +53,8 @@ wohnungsfinder/
 ├── setup.sh                       # One-command Ubuntu server setup
 ├── wohnungsfinder.service         # systemd unit for 24/7 operation
 ├── wohnungsfinder.target          # groups scraper + API under one handle
+├── scripts/
+│   └── run-service.sh             # launcher used by the systemd units (venv + bind address)
 ├── README.md
 ├── config/
 │   ├── loader.py                  # Config validation
@@ -162,7 +164,7 @@ chmod +x setup.sh
 sudo ./setup.sh
 ```
 
-The script checks Python version, installs dependencies, runs all 189 tests, and offers to install the systemd service. When asked `Install as a systemd service? [y/N]` → type `y`.
+The script checks the Python version, creates a virtual environment in `./venv` and installs the dependencies into it (Ubuntu 24.04+ refuses system-wide `pip install`), runs all 200 tests, and offers to install the systemd service. `sudo` is only needed for that last step; everything else runs as your own user, so `venv/`, `data/` and `logs/` stay owned by you. If venv creation fails, install it with `sudo apt install python3-venv` and re-run. When asked `Install as a systemd service? [y/N]` → type `y`.
 
 ### 5. Verify
 
@@ -343,22 +345,22 @@ heating type), a SQL console, and CSV/JSON export. It opens the DB read-only, so
 it runs safely alongside the scraper.
 
 ```bash
-pip install datasette datasette-vega   # datasette-vega adds simple charts
 cd ~/services/wohnungsfinder
-python3 -m datasette serve data/listings.db \
-  --host "$(tailscale ip -4 | head -n1)" --port 8001 \
-  --metadata analysis/metadata.json
+venv/bin/pip install datasette datasette-vega   # datasette-vega adds simple charts
+scripts/run-service.sh datasette                # binds 127.0.0.1:8001 by default
 ```
 
-Then open `http://<your-tailscale-ip>:8001/` from any device on your tailnet.
-Binding to the Tailscale IP keeps it private to the tailnet. `analysis/metadata.json`
+Then open `http://127.0.0.1:8001/` on the same machine. To reach it from other
+devices, choose the bind address with `WF_BIND_HOST` (see
+[Bind address for the API and Datasette](#bind-address-for-the-api-and-datasette)).
+`analysis/metadata.json`
 ships a set of canned queries (passed-by-score, cheapest, stats by district,
 block reasons, WBS/energy breakdowns, enrichment coverage) and facet config.
 
 To run it 24/7, install the bundled unit:
 
 ```bash
-sudo cp analysis/datasette.service /etc/systemd/system/
+sudo cp analysis/datasette.service /etc/systemd/system/   # (edit User/Group/WorkingDirectory)
 sudo systemctl daemon-reload && sudo systemctl enable --now datasette
 ```
 
@@ -388,13 +390,13 @@ auto-applier) can consume them over the network without touching the SQLite file
 It opens the DB read-only (`PRAGMA query_only`), safe alongside the scraper.
 
 ```bash
-pip install fastapi uvicorn
 cd ~/services/wohnungsfinder
-python3 -m uvicorn api.server:app --host "$(tailscale ip -4 | head -n1)" --port 8002
+scripts/run-service.sh api      # binds 127.0.0.1:8002 by default
 ```
 
-Bind to the Tailscale IP to keep it private to the tailnet. Interactive docs are
-auto-generated at `/docs`.
+FastAPI and uvicorn are already in `requirements.txt`, so `setup.sh` installed
+them. Interactive docs are auto-generated at `/docs`. To serve other devices,
+see [Bind address for the API and Datasette](#bind-address-for-the-api-and-datasette).
 
 | Endpoint | Description |
 |---|---|
@@ -407,15 +409,35 @@ Configure the local bind host/port in the `api` block of `settings.json` (used b
 `python3 -m api.server` for dev). To run it 24/7, install the bundled unit:
 
 ```bash
-sudo cp api/wohnungsfinder-api.service /etc/systemd/system/
+sudo cp api/wohnungsfinder-api.service /etc/systemd/system/   # (edit User/Group/WorkingDirectory)
 sudo systemctl daemon-reload && sudo systemctl enable --now wohnungsfinder-api
 ```
 
 Example — poll for new candidates:
 
 ```bash
-curl "http://<your-tailscale-ip>:8002/candidates?limit=20"
+curl "http://127.0.0.1:8002/candidates?limit=20"
 ```
+
+### Bind address for the API and Datasette
+
+Both services listen on **`127.0.0.1` (this machine only)** by default. Neither
+has authentication, so choose deliberately. The systemd units read optional
+settings from `/etc/default/wohnungsfinder`:
+
+```bash
+# /etc/default/wohnungsfinder
+WF_BIND_HOST=tailscale      # 127.0.0.1 (default) | tailscale | any IP of this host
+WF_API_PORT=8002            # optional
+WF_DATASETTE_PORT=8001      # optional
+# LLM_API_KEY=...           # optional, for a cloud LLM endpoint
+```
+
+`WF_BIND_HOST=tailscale` waits for Tailscale to come up and binds to this host's
+tailnet IP, so the service is reachable from your other Tailscale devices and
+nowhere else. Tailscale is **optional**; without it, keep the default or use a
+LAN IP behind your router's firewall. Never use `0.0.0.0` on a machine reachable
+from the internet. After editing the file: `sudo systemctl restart wohnungsfinder-api datasette`.
 
 ### Running the scraper + API together
 
@@ -426,7 +448,7 @@ handle: the target `Wants=` both, and each service is `PartOf=` the target, so
 
 ```bash
 sudo cp wohnungsfinder.service     /etc/systemd/system/   # (edit User/WorkingDirectory)
-sudo cp api/wohnungsfinder-api.service /etc/systemd/system/
+sudo cp api/wohnungsfinder-api.service /etc/systemd/system/   # (edit User/Group/WorkingDirectory)
 sudo cp wohnungsfinder.target      /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now wohnungsfinder.target         # starts both, and at boot
@@ -461,15 +483,26 @@ python3 -m unittest discover -s tests -v   # no extra dependency
 
 Safe to run anytime, including on the deployment server — every test mocks HTTP and uses in-memory SQLite, so it never touches `settings.json`, the live database, or sends Telegram messages.
 
-189 tests covering parser, hard filter, priority scorer, store, detail fetcher, LLM extraction, API, formatter, and Telegram notifier.
+200 tests covering parser, hard filter, priority scorer, store, detail fetcher, LLM extraction, API, formatter, and Telegram notifier.
 
 ## Updating the code
 
 ```bash
 cd ~/services/wohnungsfinder
 git pull
+venv/bin/pip install -r requirements.txt    # pick up any new dependencies
 sudo systemctl restart wohnungsfinder
 ```
+
+The database schema migrates itself on start. If the update changed a
+`.service` file, copy it to `/etc/systemd/system/` again and run
+`sudo systemctl daemon-reload`.
+
+> **Upgrading from an install made before `scripts/run-service.sh` existed:**
+> the API and Datasette units used to bind to the Tailscale IP automatically.
+> They now default to `127.0.0.1`. When you copy the new units, add
+> `WF_BIND_HOST=tailscale` to `/etc/default/wohnungsfinder` to keep the old
+> behaviour. Your old units keep working until you replace them.
 
 ## Responsible use
 

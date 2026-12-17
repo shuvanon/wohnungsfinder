@@ -10,8 +10,9 @@ the whole contract.
 http://<host>:8002
 ```
 
-- Bound to a private **Tailscale IP** by default. **No authentication** — access
-  is controlled by network reachability (the tailnet).
+- Bound to **`127.0.0.1`** (the host itself) by default; the operator can bind it
+  to a Tailscale or LAN IP via `WF_BIND_HOST`. **No authentication** — access is
+  controlled by network reachability.
 - **Read-only.** No write endpoints exist; requests never modify data.
 - Interactive/machine-readable schema: **`/docs`** (Swagger UI),
   **`/openapi.json`**.

@@ -7,12 +7,17 @@ Wants=network-online.target
 PartOf=wohnungsfinder.target
 
 [Service]
-# ── Change these two lines to match your setup ────────────────────────────────
+# ── Change these two lines to match your setup (setup.sh does it for you) ────
 User=youruser
 WorkingDirectory=/home/youruser/wohnungsfinder
 # ─────────────────────────────────────────────────────────────────────────────
 
-ExecStart=/usr/bin/python3 main.py
+# Optional per-machine settings, e.g. LLM_API_KEY=... (the leading "-" means
+# the file may be absent).
+EnvironmentFile=-/etc/default/wohnungsfinder
+
+# The launcher uses the project's ./venv if present, else python3.
+ExecStart=/bin/bash scripts/run-service.sh scraper
 Restart=on-failure
 RestartSec=30
 

@@ -1,0 +1,6 @@
+# Shell scripts and systemd units must keep LF endings even when the repo is
+# checked out on Windows and copied to a Linux server (CRLF breaks bash with
+# "$'\r': command not found" and confuses systemd).
+*.sh        text eol=lf
+*.service   text eol=lf
+*.target    text eol=lf
