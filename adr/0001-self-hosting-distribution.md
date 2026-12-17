@@ -89,7 +89,7 @@ Around that, adopt these sub-decisions:
 | D6 | **Breakage alerts to an `admin_chat_id`** (defaults to the first chat ID). After **3 consecutive bad cycles** (fetch error or 0 listings), send one alert; send one "recovered" message when it works again. Write a heartbeat file each cycle for Docker's `HEALTHCHECK`. |
 | D7 | **Optional services are opt-in:** the API and Datasette move to Compose *profiles* (`--profile api`), published on `127.0.0.1` only. The systemd units lose the hard Tailscale dependency (it becomes a documented option). |
 | D8 | **Logs:** stdout by default (Docker/journald capture it); the file handler only runs when `log_file` is set. |
-| D9 | **Releases:** SemVer git tags → GitHub Actions runs tests (Python 3.10–3.12) and builds a multi-arch (amd64 + arm64) image to GHCR, tagged `X.Y.Z`, `X.Y`, `X`, `latest`. Pinned `requirements.lock`, Dependabot for updates, `CHANGELOG.md`. |
+| D9 | **Releases:** SemVer git tags → GitHub Actions runs tests (Python 3.10–3.12) and builds a multi-arch (amd64 + arm64) image to GHCR, tagged `X.Y.Z`, `X.Y`, `X`, `latest`. Pinned dependencies, Dependabot for updates, `CHANGELOG.md` (as built: see the Phase 5 notes). |
 | D10 | **Scope guard:** auto-apply tooling stays out of this repository. The public project only finds and notifies. |
 
 ### Target layout
@@ -257,13 +257,14 @@ Ordered so each phase is shippable on its own.
 15. [x] Consecutive-failure tracking → admin alert + recovery message;
         heartbeat file.
 
-**Phase 5: releases**
-16. [ ] `__version__` constant (used by the UA, `check` and `/health`).
-17. [ ] GitHub Actions: test matrix 3.10–3.12 on PRs; on tag `v*` build and push
+**Phase 5: releases** — prepared 2026-12-17; the `v1.0.0` tag is not pushed yet. Notes: Dependabot only recognises pip-compile output that ends in `.txt` and is compiled from a `.in` file, so the planned `requirements.lock` became `requirements.in` (ranges, edited by hand) → `requirements.txt` (pinned with hashes). Everything installs the pinned file: the image (`--require-hashes`), `setup.sh` and CI. The lock is compiled on Python 3.10, the oldest supported version, so 3.10-only backports are included; it installs and passes on 3.10–3.14, and the matrix covers all five (3.10 is past end of life since October 2026 but is still Ubuntu 22.04's Python; revisit when dropping it). The base image is pinned by digest. Actions are pinned to commit SHAs because the release job can write packages. Images are amd64 + arm64 (no 32-bit ARM). Compose follows the `1` tag by default, so users get fixes but never a breaking major. The GHCR package must be made public once after the first push.
+16. [x] `__version__` constant (used by the UA, `check` and `/health`).
+17. [x] GitHub Actions: test matrix 3.10–3.14 on PRs; on tag `v*` build and push
         multi-arch image to GHCR.
-18. [ ] `requirements.lock` (pip-compile) used by the image; Dependabot for pip,
-        Actions and Docker.
-19. [ ] `CHANGELOG.md`, first release `v1.0.0`.
+18. [x] Pinned, hashed `requirements.txt` (pip-compile from `requirements.in`)
+        used by the image; Dependabot for pip, Actions and Docker.
+19. [ ] `CHANGELOG.md`, first release `v1.0.0` (changelog written and version
+        set; tagging is the remaining step).
 
 **Phase 6: docs and community**
 20. [ ] README: quick start at the top (Compose), bare-metal moved to

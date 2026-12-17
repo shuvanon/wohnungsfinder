@@ -1,0 +1,11 @@
+# Direct dependencies with the lowest versions the code supports.
+# Edit this file, then regenerate the pinned requirements.txt:
+#   pip install pip-tools
+#   pip-compile --generate-hashes --strip-extras --allow-unsafe -o requirements.txt requirements.in
+# (run it with the oldest supported Python; see README "Updating dependencies")
+requests>=2.31.0
+beautifulsoup4>=4.12.0
+lxml>=5.0.0
+fastapi>=0.110.0
+uvicorn>=0.29.0
+pydantic>=2.5

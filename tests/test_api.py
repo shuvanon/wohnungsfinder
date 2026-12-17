@@ -41,7 +41,9 @@ class TestQueries(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_health(self):
+        from version import __version__
         h = queries.health(self.db)
+        self.assertEqual(h["version"], __version__)
         self.assertEqual(h["status"], "ok")
         self.assertEqual(h["listing_count"], 2)
         self.assertEqual(h["schema_version"], 3)

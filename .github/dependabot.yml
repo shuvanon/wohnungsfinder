@@ -1,0 +1,45 @@
+# Weekly update PRs, grouped so one week is at most one PR per ecosystem.
+# CI runs on each PR (every supported Python + the image smoke test).
+#
+# pip: requirements.txt is compiled from requirements.in (pip-compile with
+# hashes); Dependabot recompiles it and refreshes the hashes. If a PR fails
+# only on Python 3.10, a 3.10-only package was dropped: recompile with Python
+# 3.10 as described in README "Updating dependencies".
+
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      python-packages:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Base image digest in the Dockerfile. Stay on Python 3.12 until a
+  # deliberate upgrade (CI covers newer Pythons already).
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+
+  # Images in docker-compose.yml. Datasette 1.x changed the metadata format
+  # that analysis/metadata.json uses, so stay on 0.x for now.
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: datasetteproject/datasette
+        versions: [">=1.0"]

@@ -9,6 +9,8 @@ Returns plain dicts (features deserialized) for the HTTP layer.
 import json
 import sqlite3
 
+from version import __version__
+
 # Columns returned in list responses. detail_text is omitted here (it's large);
 # fetch the single-listing endpoint to get it.
 _LIST_COLUMNS = (
@@ -43,7 +45,8 @@ def health(db_path) -> dict:
     try:
         count = conn.execute("SELECT COUNT(*) FROM listings").fetchone()[0]
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-        return {"status": "ok", "listing_count": count, "schema_version": version}
+        return {"status": "ok", "version": __version__, "listing_count": count,
+                "schema_version": version}
     finally:
         conn.close()
 

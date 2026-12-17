@@ -5,7 +5,7 @@ Every request the scraper makes identifies itself honestly, with a version and
 a link to the project, so a site operator can see who is calling and how to
 reach the maintainer:
 
-    wohnungsfinder/0.9.0 (+https://github.com/shuvanon/wohnungsfinder)
+    wohnungsfinder/1.0.0 (+https://github.com/shuvanon/wohnungsfinder)
 
 When a site answers "slow down" (HTTP 429, or 503 with a Retry-After header),
 the caller raises RateLimited instead of retrying, and the main loop waits at

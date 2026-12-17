@@ -51,7 +51,13 @@ wohnungsfinder/
 ├── main.py                        # Entry point: scrape loop + `check` / `chat-id` commands
 ├── commands.py                    # The `check` and `chat-id` setup commands
 ├── version.py                     # Version + project URL (used in the User-Agent)
-├── requirements.txt               # Runtime dependencies
+├── CHANGELOG.md                   # What changed in each release
+├── requirements.in                # Direct dependencies (version ranges) — edit this
+├── requirements.txt               # Pinned + hashed, compiled from requirements.in
+├── .github/
+│   ├── workflows/ci.yml           # Tests on Python 3.10–3.14 + image smoke test
+│   ├── workflows/release.yml      # On a v* tag: multi-arch image to GHCR + GitHub release
+│   └── dependabot.yml             # Weekly dependency, action and image updates
 ├── Dockerfile                     # Container image (non-root, healthcheck)
 ├── docker-compose.yml             # Scraper + optional api / browse / llm profiles
 ├── .env.example                   # Template for .env (Telegram token + chat IDs)
@@ -119,7 +125,7 @@ git clone https://github.com/shuvanon/wohnungsfinder.git
 cd wohnungsfinder
 cp config/settings.json.example config/settings.json   # your filters — see Configuration reference
 cp .env.example .env                                   # put TELEGRAM_BOT_TOKEN in it
-docker compose build
+docker compose pull                                    # the released image (amd64 + arm64)
 
 # Send your bot any message in Telegram, then:
 docker compose run --rm wohnungsfinder chat-id         # prints your chat ID → TELEGRAM_CHAT_IDS in .env
@@ -140,7 +146,9 @@ new listing.
 | Test the setup | `docker compose run --rm wohnungsfinder check` |
 | Follow logs | `docker compose logs -f wohnungsfinder` |
 | Apply a config change | `docker compose restart wohnungsfinder` |
-| Update | `git pull && docker compose up -d --build` (the database migrates itself) |
+| Update | `git pull && docker compose pull && docker compose up -d` (the database migrates itself) |
+| Stay on one release | set `WF_IMAGE_TAG=1.0.0` in `.env` (default `1` follows every 1.x release) |
+| Build from this checkout instead | `docker compose up -d --build` |
 | Back up the database | `docker compose cp wohnungsfinder:/data/listings.db ./listings-backup.db` |
 | Stop | `docker compose down` (data stays in the `wohnungsfinder-data` volume) |
 
@@ -623,6 +631,52 @@ python3 -m unittest discover -s tests -v   # no extra dependency
 Safe to run anytime, including on the deployment server — every test mocks HTTP and uses in-memory SQLite, so it never touches `settings.json`, the live database, or sends Telegram messages.
 
 324 tests covering parser, hard filter, priority scorer, store, detail fetcher, LLM extraction, API, formatter, Telegram notifier, breakage alerts, the `check` and `chat-id` commands, config loader, HTTP rate-limit handling, and the main loop's pacing, heartbeat and command line.
+
+### Python versions
+
+CI runs the tests on Python 3.10, 3.11, 3.12, 3.13 and 3.14; the Docker image
+uses 3.12. `setup.sh` needs 3.10 or newer.
+
+## Versions and releases
+
+Releases follow [semantic versioning](https://semver.org/) and are listed in
+[CHANGELOG.md](CHANGELOG.md) and on the GitHub releases page. A new major
+version (2.0.0) means you may have to change `settings.json` or your setup; the
+changelog says what to do. Minor and patch releases never need changes. That is
+why the Compose file follows the `1` image tag by default: you get every 1.x
+fix with `docker compose pull`, never a breaking 2.0. `main.py --version` and
+the API's `/health` show the running version.
+
+### For maintainers
+
+**Dependencies.** Edit `requirements.in` (direct dependencies, minimum
+versions), then regenerate the pinned `requirements.txt` with the *oldest*
+supported Python, so packages that only old Pythons need are included:
+
+```bash
+docker run --rm -v "$PWD:/src" -w /src python:3.10-slim sh -c \
+  "pip install -q pip-tools && pip-compile --generate-hashes --strip-extras --allow-unsafe -o requirements.txt requirements.in"
+```
+
+Dependabot opens weekly grouped PRs for Python packages, GitHub Actions (pinned
+to commit SHAs) and the Docker images; CI runs on each. If a Dependabot PR
+fails only on Python 3.10, it dropped a 3.10-only package: re-run the command
+above on that branch.
+
+**Making a release.**
+1. Move the `[Unreleased]` notes in `CHANGELOG.md` under a new version heading.
+2. Set the same version in `version.py` (it is in the User-Agent, `--version`
+   and `/health`).
+3. Commit, then tag and push: `git tag v1.1.0 && git push origin main v1.1.0`.
+
+The release workflow re-runs CI, refuses a tag that does not match
+`version.py` or has no changelog section, pushes the image to
+`ghcr.io/shuvanon/wohnungsfinder` as `1.1.0`, `1.1`, `1` and `latest` for amd64
+and arm64, and creates the GitHub release from the changelog. A tag like
+`v1.1.0-rc.1` becomes a pre-release and does not move `1` or `latest`. After
+the very first release, make the package public once under GitHub →
+Packages → wohnungsfinder → Package settings, or `docker compose pull` will
+ask for a login.
 
 ## Updating the code
 

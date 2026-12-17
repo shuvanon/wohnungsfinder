@@ -17,6 +17,7 @@ from fastapi import FastAPI, HTTPException, Query
 
 from config.loader import load_config
 from api import queries
+from version import __version__
 
 _cfg = load_config()
 _DB_PATH = Path(_cfg["scraper"]["store_path"])
@@ -24,13 +25,13 @@ _DB_PATH = Path(_cfg["scraper"]["store_path"])
 app = FastAPI(
     title="Wohnungsfinder API",
     description="Read-only access to scraped Berlin apartment listings.",
-    version="1.0",
+    version=__version__,
 )
 
 
 @app.get("/health")
 def health():
-    """Liveness + row count + schema version."""
+    """Liveness + app version + row count + schema version."""
     return queries.health(_DB_PATH)
 
 

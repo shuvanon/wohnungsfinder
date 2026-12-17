@@ -2,7 +2,8 @@
 #
 #   cp config/settings.json.example config/settings.json   # then edit it
 #   cp .env.example .env                                   # bot token + chat IDs
-#   docker compose up -d --build                           # scraper only
+#   docker compose pull && docker compose up -d            # scraper only (released image)
+#   docker compose up -d --build                           # or: build from this checkout
 #
 # Optional extras (profiles), each reachable from this machine only:
 #   docker compose --profile api up -d       # read-only JSON API  → http://127.0.0.1:8002/docs
@@ -11,11 +12,14 @@
 #
 # Logs:    docker compose logs -f wohnungsfinder
 # Health:  docker compose ps            (STATUS shows healthy / unhealthy)
-# Update:  git pull && docker compose up -d --build
+# Update:  docker compose pull && docker compose up -d
 
 x-app: &app
+  # The released image. `docker compose pull` fetches it; WF_IMAGE_TAG picks
+  # the version (default "1" = the newest 1.x, never a breaking 2.0).
+  # `docker compose up -d --build` builds from this checkout instead.
+  image: ghcr.io/shuvanon/wohnungsfinder:${WF_IMAGE_TAG:-1}
   build: .
-  image: wohnungsfinder:local
   restart: unless-stopped
   environment:
     # Empty values are ignored, so settings.json can hold these instead.
