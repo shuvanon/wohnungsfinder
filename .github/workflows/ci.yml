@@ -75,3 +75,34 @@ jobs:
           docker run --rm --network none \
             -v "$PWD/config/settings.json.example:/config/settings.json:ro" \
             wohnungsfinder:ci check --skip-site --skip-telegram
+
+  compose:
+    name: Compose stack (api + browse)
+    runs-on: ubuntu-latest
+    env:
+      # The override swaps in the example config and takes the scraper's
+      # network away, so nothing reaches the site or Telegram.
+      COMPOSE: >-
+        docker compose -p wfsmoke -f docker-compose.yml -f .github/ci/compose.smoke.yml
+        --profile api --profile browse
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start the stack
+        run: $COMPOSE up -d --build
+      - name: Datasette and the API answer
+        run: |
+          for _ in $(seq 1 60); do
+            curl -sf http://127.0.0.1:8001/-/versions >/dev/null && break
+            sleep 2
+          done
+          curl -sf http://127.0.0.1:8001/listings/by_district.json >/dev/null
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8001/listings.db)" = 403
+          curl -sf http://127.0.0.1:8002/health | grep -q '"version"'
+      - name: Logs
+        if: failure()
+        run: $COMPOSE logs
+      - name: Stop
+        if: always()
+        run: $COMPOSE down -v

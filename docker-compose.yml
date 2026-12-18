@@ -67,6 +67,12 @@ services:
     image: datasetteproject/datasette:0.65.1
     profiles: ["browse"]
     restart: unless-stopped
+    # Needs no root: run as the same unprivileged user as the scraper.
+    user: "10001:10001"
+    # The scraper creates the database; until then Datasette restarts.
+    depends_on:
+      - wohnungsfinder
+    # `--setting` takes the name and the value as two separate arguments.
     command:
       - datasette
       - serve
@@ -74,9 +80,15 @@ services:
       - --host=0.0.0.0
       - --port=8001
       - --metadata=/app/metadata.json
-      - --setting=truncate_cells_html=140
-      - --setting=sql_time_limit_ms=8000
-      - --setting=allow_download=off
+      - --setting
+      - truncate_cells_html
+      - "140"
+      - --setting
+      - sql_time_limit_ms
+      - "8000"
+      - --setting
+      - allow_download
+      - "off"
     volumes:
       - wohnungsfinder-data:/data
       - ./analysis/metadata.json:/app/metadata.json:ro

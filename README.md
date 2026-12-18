@@ -55,7 +55,8 @@ wohnungsfinder/
 ├── requirements.in                # Direct dependencies (version ranges) — edit this
 ├── requirements.txt               # Pinned + hashed, compiled from requirements.in
 ├── .github/
-│   ├── workflows/ci.yml           # Tests on Python 3.10–3.14 + image smoke test
+│   ├── workflows/ci.yml           # Tests on Python 3.10–3.14, image + Compose stack smoke tests
+│   ├── ci/compose.smoke.yml       # Compose override for those tests (example config, no network)
 │   ├── workflows/release.yml      # On a v* tag: multi-arch image to GHCR + GitHub release
 │   └── dependabot.yml             # Weekly dependency, action and image updates
 ├── Dockerfile                     # Container image (non-root, healthcheck)

@@ -1,0 +1,25 @@
+# Override for smoke-testing docker-compose.yml without secrets or scraping:
+# the example config replaces settings.json and the scraper has no network,
+# so nothing reaches the site or Telegram. Used by CI; locally:
+#
+#   docker compose -p wfsmoke -f docker-compose.yml -f .github/ci/compose.smoke.yml \
+#     --profile api --profile browse up -d --build
+#   ...
+#   docker compose -p wfsmoke -f docker-compose.yml -f .github/ci/compose.smoke.yml \
+#     --profile api --profile browse down -v
+
+services:
+  wohnungsfinder:
+    network_mode: none
+    volumes:
+      - type: bind
+        source: ./config/settings.json.example
+        target: /config/settings.json
+        read_only: true
+
+  api:
+    volumes:
+      - type: bind
+        source: ./config/settings.json.example
+        target: /config/settings.json
+        read_only: true
