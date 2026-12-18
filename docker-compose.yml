@@ -64,7 +64,7 @@ services:
       retries: 3
 
   datasette:
-    image: datasetteproject/datasette:0.65.1
+    image: datasetteproject/datasette:0.65.7
     profiles: ["browse"]
     restart: unless-stopped
     # Needs no root: run as the same unprivileged user as the scraper.
