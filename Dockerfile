@@ -15,7 +15,7 @@
 # Dependabot updates both (keep the two FROM lines identical).
 
 # ── Build stage: install dependencies into a self-contained venv ───────────────
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS build
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS build
 
 RUN python -m venv /venv
 COPY requirements.txt /tmp/requirements.txt
@@ -23,7 +23,7 @@ RUN /venv/bin/pip install --no-cache-dir --disable-pip-version-check \
         --require-hashes -r /tmp/requirements.txt
 
 # ── Runtime stage ──────────────────────────────────────────────────────────────
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 
 LABEL org.opencontainers.image.title="wohnungsfinder" \
       org.opencontainers.image.description="Telegram alerts for new apartments on inberlinwohnen.de" \
